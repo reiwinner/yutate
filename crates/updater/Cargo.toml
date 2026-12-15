@@ -1,0 +1,5 @@
+[package]
+name = "updater"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

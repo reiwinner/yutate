@@ -1,0 +1,415 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEFAULT_SNAPSHOT: &str = "чистая Industry x86";
+
+pub struct VmConfig {
+    pub name: String,
+    pub user: String,
+    pub password: String,
+}
+
+pub struct VmRunOptions {
+    pub release: bool,
+    pub warp: bool,
+    pub max_feature_level_9_3: bool,
+    pub no_restore: bool,
+    pub gui: bool,
+    pub snapshot: String,
+}
+
+impl Default for VmRunOptions {
+    fn default() -> Self {
+        Self {
+            release: false,
+            warp: false,
+            max_feature_level_9_3: false,
+            no_restore: false,
+            gui: false,
+            snapshot: DEFAULT_SNAPSHOT.to_string(),
+        }
+    }
+}
+
+pub fn load_vm_config(path: &Path) -> Result<VmConfig, String> {
+    let content =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let mut name = None;
+    let mut user = None;
+    let mut password = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"').to_string();
+            match key {
+                "name" => name = Some(val),
+                "user" => user = Some(val),
+                "password" => password = Some(val),
+                _ => {}
+            }
+        }
+    }
+
+    Ok(VmConfig {
+        name: name.ok_or("missing 'name' in vm.local.toml")?,
+        user: user.ok_or("missing 'user' in vm.local.toml")?,
+        password: password.ok_or("missing 'password' in vm.local.toml")?,
+    })
+}
+
+fn find_vboxmanage() -> Result<PathBuf, String> {
+    if let Ok(output) = Command::new("VBoxManage").arg("--version").output() {
+        if output.status.success() {
+            return Ok(PathBuf::from("VBoxManage"));
+        }
+    }
+    let default_path = PathBuf::from(r"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe");
+    if default_path.exists() {
+        return Ok(default_path);
+    }
+    Err("VBoxManage.exe not found in PATH or C:\\Program Files\\Oracle\\VirtualBox".to_string())
+}
+
+fn run_vbox(vbox: &Path, args: &[&str], redacting_label: &str) -> Result<String, String> {
+    let output = Command::new(vbox)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to execute VBoxManage ({redacting_label}): {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        return Err(format!(
+            "VBoxManage ({redacting_label}) exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(stdout)
+}
+
+fn vm_state(vbox: &Path, vm_name: &str) -> Result<String, String> {
+    let out = run_vbox(
+        vbox,
+        &["showvminfo", vm_name, "--machinereadable"],
+        "showvminfo",
+    )?;
+    for line in out.lines() {
+        if let Some(rest) = line.trim().strip_prefix("VMState=") {
+            return Ok(rest.trim_matches('"').to_string());
+        }
+    }
+    Ok("unknown".to_string())
+}
+
+fn logged_in_users_count(vbox: &Path, vm_name: &str) -> u32 {
+    let Ok(out) = run_vbox(
+        vbox,
+        &[
+            "guestproperty",
+            "get",
+            vm_name,
+            "/VirtualBox/GuestInfo/OS/LoggedInUsers",
+        ],
+        "guestproperty get LoggedInUsers",
+    ) else {
+        return 0;
+    };
+    out.trim()
+        .strip_prefix("Value:")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn wait_for_guest_ready(vbox: &Path, cfg: &VmConfig, timeout: Duration) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        let status = Command::new(vbox)
+            .args([
+                "guestcontrol",
+                &cfg.name,
+                "run",
+                "--username",
+                &cfg.user,
+                "--password",
+                &cfg.password,
+                "--exe",
+                r"C:\Windows\System32\cmd.exe",
+                "--",
+                "cmd.exe",
+                "/c",
+                "echo ready",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        if let Ok(s) = status {
+            if s.success() {
+                return Ok(());
+            }
+        }
+        if start.elapsed() >= timeout {
+            return Err(format!(
+                "timed out after {}s waiting for Guest Additions in VM '{}'",
+                timeout.as_secs(),
+                cfg.name
+            ));
+        }
+        thread::sleep(Duration::from_secs(3));
+    }
+}
+
+fn ensure_desktop_logged_in(vbox: &Path, cfg: &VmConfig) -> Result<(), String> {
+    if logged_in_users_count(vbox, &cfg.name) > 0 {
+        return Ok(());
+    }
+
+    // Даём экрану блокировки Windows 8.1 появиться после старта VBoxService.
+    thread::sleep(Duration::from_secs(5));
+
+    for attempt in 1..=3 {
+        if logged_in_users_count(vbox, &cfg.name) > 0 {
+            thread::sleep(Duration::from_secs(5));
+            return Ok(());
+        }
+        println!("vm-run: logging into Windows 8.1 desktop session (attempt {attempt})...");
+        // Space (scancode 0x39 make / 0xb9 break) — убрать экран блокировки.
+        run_vbox(
+            vbox,
+            &["controlvm", &cfg.name, "keyboardputscancode", "39", "b9"],
+            "keyboardputscancode space",
+        )?;
+        thread::sleep(Duration::from_secs(2));
+
+        // Ввод пароля из vm.local.toml (нигде не логируется).
+        run_vbox(
+            vbox,
+            &["controlvm", &cfg.name, "keyboardputstring", &cfg.password],
+            "keyboardputstring [redacted]",
+        )?;
+        thread::sleep(Duration::from_millis(500));
+
+        // Enter (scancode 0x1c make / 0x9c break).
+        run_vbox(
+            vbox,
+            &["controlvm", &cfg.name, "keyboardputscancode", "1c", "9c"],
+            "keyboardputscancode enter",
+        )?;
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            if logged_in_users_count(vbox, &cfg.name) > 0 {
+                // Даём рабочему столу Explorer прогрузиться.
+                thread::sleep(Duration::from_secs(6));
+                return Ok(());
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    Err("timed out waiting for Windows 8.1 desktop login".to_string())
+}
+
+fn guest_cmd(vbox: &Path, cfg: &VmConfig, cmdline: &str, label: &str) -> Result<String, String> {
+    run_vbox(
+        vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "run",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            "--exe",
+            r"C:\Windows\System32\cmd.exe",
+            "--",
+            "cmd.exe",
+            "/c",
+            cmdline,
+        ],
+        label,
+    )
+}
+
+pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), String> {
+    let cfg = load_vm_config(&root.join("vm.local.toml"))?;
+    let vbox = find_vboxmanage()?;
+
+    let out_dir = root.join("target").join("vm-run");
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
+
+    let suffix = match (opts.warp, opts.max_feature_level_9_3) {
+        (true, true) => "warp-9_3",
+        (true, false) => "warp",
+        (false, true) => "default-9_3",
+        (false, false) => "default",
+    };
+
+    if !opts.no_restore {
+        if vm_state(&vbox, &cfg.name)? == "running" {
+            println!("vm-run: powering off running VM '{}'...", cfg.name);
+            let _ = run_vbox(&vbox, &["controlvm", &cfg.name, "poweroff"], "poweroff");
+            thread::sleep(Duration::from_secs(2));
+        }
+        println!(
+            "vm-run: restoring snapshot '{}' (snapshot will NOT be modified)...",
+            opts.snapshot
+        );
+        run_vbox(
+            &vbox,
+            &["snapshot", &cfg.name, "restore", &opts.snapshot],
+            "snapshot restore",
+        )?;
+
+        // Если снимок был живым (saved state), сбрасываем только текущее RAM-состояние
+        // (сам снимок не меняется), чтобы VBoxService стартовал с чистой сессией Guest Control.
+        if vm_state(&vbox, &cfg.name)? == "saved" {
+            println!("vm-run: discarding live RAM state for clean Guest Control cold boot...");
+            run_vbox(&vbox, &["discardstate", &cfg.name], "discardstate")?;
+        }
+    }
+
+    if vm_state(&vbox, &cfg.name)? != "running" {
+        let vm_type = if opts.gui { "gui" } else { "headless" };
+        println!("vm-run: starting VM '{}' ({vm_type})...", cfg.name);
+        run_vbox(&vbox, &["startvm", &cfg.name, "--type", vm_type], "startvm")?;
+    }
+
+    println!("vm-run: waiting for Guest Additions in '{}'...", cfg.name);
+    wait_for_guest_ready(&vbox, &cfg, Duration::from_secs(120))?;
+    ensure_desktop_logged_in(&vbox, &cfg)?;
+
+    let guest_exe = format!(r"C:\Users\{}\yutate.exe", cfg.user);
+    let guest_log = format!(r"C:\Users\{}\yutate.log", cfg.user);
+    let exe_str = exe_path.to_str().ok_or("non-UTF-8 path to yutate.exe")?;
+
+    // Удаляем прошлый лог, если он остался от предыдущего прогона (--no-restore).
+    let _ = guest_cmd(
+        &vbox,
+        &cfg,
+        &format!(r#"del /f /q "{guest_log}" 2>nul"#),
+        "clean old log",
+    );
+
+    println!("vm-run: copying {} -> {}", exe_path.display(), guest_exe);
+    run_vbox(
+        &vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "copyto",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            exe_str,
+            &guest_exe,
+        ],
+        "guestcontrol copyto",
+    )?;
+
+    let mut extra_flags = String::new();
+    if opts.warp {
+        extra_flags.push_str(" --warp");
+    }
+    if opts.max_feature_level_9_3 {
+        extra_flags.push_str(" --max-feature-level=9_3");
+    }
+
+    // Запускаем yutate.exe в интерактивной сессии рабочего стола (Session 1) через .cmd и schtasks /it,
+    // чтобы окно отобразилось на экране и попало на снимок экрана без проблем с экранированием кавычек.
+    let host_launcher = out_dir.join("run-yutate.cmd");
+    let launcher_content = format!(
+        "@echo off\r\n\"{guest_exe}\" --log-file \"{guest_log}\" --exit-after-ms 10000{extra_flags}\r\n"
+    );
+    fs::write(&host_launcher, launcher_content)
+        .map_err(|e| format!("failed to write {}: {e}", host_launcher.display()))?;
+    let guest_launcher = format!(r"C:\Users\{}\run-yutate.cmd", cfg.user);
+    let host_launcher_str = host_launcher
+        .to_str()
+        .ok_or("non-UTF-8 path to run-yutate.cmd")?;
+    run_vbox(
+        &vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "copyto",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            host_launcher_str,
+            &guest_launcher,
+        ],
+        "guestcontrol copyto launcher",
+    )?;
+
+    let schtasks_create = format!(
+        r#"schtasks /create /tn YutateVmRun /tr "{guest_launcher}" /sc once /st 23:59 /f && schtasks /run /tn YutateVmRun"#
+    );
+
+    println!("vm-run: launching yutate.exe interactively in VM (mode={suffix})...");
+    guest_cmd(&vbox, &cfg, &schtasks_create, "schtasks launch yutate")?;
+
+    // Ждём отрисовки окна и снимаем скриншот рабочего стола ВМ.
+    thread::sleep(Duration::from_secs(5));
+    let screenshot_path = out_dir.join(format!("screenshot-{suffix}.png"));
+    let screenshot_str = screenshot_path
+        .to_str()
+        .ok_or("non-UTF-8 screenshot path")?;
+    run_vbox(
+        &vbox,
+        &["controlvm", &cfg.name, "screenshotpng", screenshot_str],
+        "screenshotpng",
+    )?;
+    println!("vm-run: saved screenshot -> {}", screenshot_path.display());
+
+    // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms 10000).
+    thread::sleep(Duration::from_secs(7));
+    let _ = guest_cmd(
+        &vbox,
+        &cfg,
+        "schtasks /delete /tn YutateVmRun /f",
+        "schtasks cleanup",
+    );
+
+    let host_log_path = out_dir.join(format!("yutate-{suffix}.log"));
+    let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
+    run_vbox(
+        &vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "copyfrom",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            &guest_log,
+            host_log_str,
+        ],
+        "guestcontrol copyfrom",
+    )?;
+
+    let log_text = fs::read_to_string(&host_log_path)
+        .map_err(|e| format!("failed to read fetched log: {e}"))?;
+    println!("--- VM log ({}) ---", host_log_path.display());
+    print!("{log_text}");
+    println!("--- end VM log ---");
+
+    if !log_text.contains("status=first_frame_rendered") {
+        return Err("yutate.exe did not report first_frame_rendered in VM log".to_string());
+    }
+
+    Ok(())
+}

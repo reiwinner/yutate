@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "t/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows-x86:
+    name: Windows x86 (i686-win7-windows-msvc)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run cargo xtask check
+        run: cargo xtask check
+
+      - name: Build release (i686-win7-windows-msvc)
+        run: cargo xtask build --release
+
+      - name: Verify release DLL imports
+        run: cargo xtask deps-check --release
+
+      - name: Upload yutate.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yutate-win81-x86
+          path: target/i686-win7-windows-msvc/release/yutate.exe
+          if-no-files-found: error

@@ -4,11 +4,12 @@
 Код этой фазы — прототипы. Его можно выбросить, но цифры и выводы обязательны.
 Все результаты собираются в `docs/PHASE0_REPORT.md`.
 Порядок: 0.1 → 0.2 → (0.3, 0.6, 0.7 параллельно) → 0.4 → 0.5 → 0.8 → 0.9.
+Все запуски в ВМ (`xtask vm-run`) начиная с 0.2 — с `--max-feature-level=9_3` по умолчанию (замечание к 0.1).
 
 ---
 
 ### 0.1. Каркас репозитория и тулчейн
-Статус: ready
+Статус: done
 Зачем: убедиться, что Rust-код вообще собирается и запускается на Windows 8.1 x86.
 Контекст: PLAN.md §3 п.2–3, §4; DECISIONS D-002, D-003.
 Сделать:
@@ -35,7 +36,49 @@
 - размер .exe и память процесса записаны в Handoff.
 Файлы: корень, `crates/*`, `.github/workflows/`, `AGENTS.md` (только раздел сборки).
 Handoff:
-Ревью:
+- **Что сделано:**
+  - Установлены недостающие инструменты (по подтверждению владельца): Git 2.56.1, Visual Studio 2022 Build Tools 17.14.47 (C++ x86/x64 + Windows SDK), Rust `nightly-2026-12-15-x86_64-pc-windows-msvc` с компонентами `rust-src`, `clippy`, `rustfmt`.
+  - Инициализирован git-репозиторий (`main` с начальным коммитом документов, remote `origin = https://github.com/reiwinner/yutate`, `vm.local.toml` не закоммичен), работа выполнена в ветке `t/0.1-skeleton`. Добавлены `.gitattributes`, `README.md` (без логотипов YouTube, с предупреждением по R10), дополнен `.gitignore`.
+  - Создан Cargo workspace (`crates/app` с бинарником `yutate`, `crates/metro-ui`, `crates/platform`, пустые заглушки `crates/media`, `crates/yt-core`, `crates/updater`, а также `xtask` и `.cargo/config.toml` с алиасом `xtask`).
+  - Закреплён `rust-toolchain.toml` (`nightly-2026-12-15`, `rust-src`, `clippy`, `rustfmt`).
+  - В корне создан файл `VERSION` (`26.12.16.1`). В `crates/app/build.rs` версия встраивается в бинарник как `YUTATE_VERSION` и в ресурс `VERSIONINFO` (`FILEVERSION`/`PRODUCTVERSION` `26,12,16,1`).
+  - Реализовано окно-«привет» (`crates/metro-ui`, `crates/platform`, `crates/app`): Win32-окно 1366×768 (`WS_EX_NOREDIRECTIONBITMAP`), D3D11 (9_3+), DXGI `CreateSwapChainForComposition` (`FLIP_SEQUENTIAL`), DirectComposition, Direct2D 1.1, DirectWrite (Segoe UI Light 42pt, «Привет, Windows 8.1» на фоне `#1D1D1D`), флаги `--warp`, `--max-feature-level=9_3`, `--log-file`, `--exit-after-ms`. Весь `unsafe` изолирован в `platform` и `metro-ui` с комментариями `// SAFETY:`, строки интерфейса вынесены в `crates/app/src/l10n.rs` (RU/EN/UK). `SetProcessDpiAwareness` загружается динамически из `shcore.dll`, чтобы избежать импорта `api-ms-win-shcore-scaling-l1-1-1.dll`.
+  - Реализован `xtask` (`check`, `build [--release]`, `run`, `deps-check`, `vm-run`), белый список `xtask/allowed-dlls.txt` (9 системных DLL Windows 8.1) и PE32/PE32+ парсер обычной и delay-load таблиц импорта с юнит-тестами.
+  - Добавлен workflow `.github/workflows/ci.yml` (`windows-latest`, `cargo xtask check`, `cargo xtask build --release`, `cargo xtask deps-check --release`, загрузка артефакта `yutate.exe`, кэш `Swatinem/rust-cache@v2`).
+  - Обновлён раздел «Сборка и проверки» в `AGENTS.md`.
+- **Обоснование зависимостей (AGENTS.md, правило 5):**
+  - `windows 0.58` / `windows-core 0.58` (MIT OR Apache-2.0, официальные биндинги Microsoft): Win32/D3D11/DXGI/D2D/DWrite/DComp/HiDpi; собирается на `i686-win7-windows-msvc`, включены только нужные features.
+  - `winresource 0.1` (MIT, только `build-dependencies`): компиляция ресурса `VERSIONINFO` через `rc.exe`; в итоговый `.exe` добавляет только сам ресурс, 0 байт кода; собирается на `i686-win7-windows-msvc`.
+  - `xtask` написан полностью на `std` без сторонних крейтов.
+- **Проверки и цифры:**
+  - `cargo xtask check`: **PASS** (`fmt`, `clippy -D warnings`, 4 юнит-теста, сборка `i686-win7-windows-msvc` + `deps-check`).
+  - `cargo xtask build --release` + `cargo xtask deps-check --release`: **PASS**.
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, `opt-level = "s"`, `lto = "thin"`, `strip = "symbols"`):
+    - release: **258 048 байт (~252 КБ)**;
+    - debug: **919 552 байт (~898 КБ)**.
+  - `deps-check` (release и debug) — ровно **9 системных DLL Windows 8.1**: `d2d1.dll`, `d3d11.dll`, `dcomp.dll`, `dwrite.dll`, `kernel32.dll`, `ntdll.dll`, `ole32.dll`, `oleaut32.dll`, `user32.dll` (ни одной `vcruntime*`, `msvcp*`, `api-ms-win-crt-*`).
+  - `VERSIONINFO` проверен через PowerShell: `FileVersion = 26.12.16.1`, `ProductVersion = 26.12.16.1`, `ProductName = Yutate`.
+  - Windows 10/11 (стенд C, release):
+    - default: `Hardware · Direct3D 11_1`, Working Set **57.98 МиБ**, Commit **36.39 МиБ**, `exit=0`;
+    - `--warp`: `WARP · Direct3D 11_1`, Working Set **25.14 МиБ**, Commit **4.65 МиБ**, `exit=0`;
+    - `--max-feature-level=9_3`: `Hardware · Direct3D 9_3`, Working Set **43.68 МиБ**, Commit **26.51 МиБ**, `exit=0`.
+  - ВМ `test-myt` (стенд A, Windows Embedded 8.1 Industry x86, release, снимок «чистая Industry x86» не изменялся):
+    - `cargo xtask vm-run --release` (default): `Hardware · Direct3D 11_1`, Working Set **14.47 МиБ**, Commit **2.58 МиБ**, на скриншоте чётко виден текст «Привет, Windows 8.1»;
+    - `cargo xtask vm-run --release --warp --max-feature-level=9_3`: `WARP · Direct3D 9_3`, Working Set **14.57 МиБ**, Commit **2.51 МиБ**, на скриншоте чётко виден текст «Привет, Windows 8.1».
+- **Что не сделано / заметки:**
+  - Прогон CI в GitHub Actions не проверен вживую, так как пуш в GitHub выполняется после ревью оркестратора.
+  - Наблюдение по ВМ `test-myt`: снимок «чистая Industry x86» сохранён в живом состоянии (saved state). При прямом восстановлении без холодной перезагрузки `VBoxService 7.2.24` внутри ВМ падает с `Failed to accept session ...: VERR_NOT_FOUND` (рассинхрон HGCM-сессии). В `xtask vm-run` после `snapshot restore` выполняется `VBoxManage discardstate` (сбрасывает только текущее RAM-состояние запуска, сам снимок не трогает), затем холодный старт, автовход и интерактивный запуск через `schtasks`.
+  - Для локальных коммитов выставлен repo-local `git config user.name/email` (`reiwinner` / `reiwinner@users.noreply.github.com`), глобального `~/.gitconfig` на машине не было.
+Ревью (оркестратор, 2026-12-16): **принято**.
+- Карточка выполнена полностью, лишнего не сделано. PLAN.md / DECISIONS.md / STATUS.md не тронуты, в AGENTS.md изменён только раздел сборки.
+- `deps-check`: 9 системных DLL, без Visual C++ — белый список `xtask/allowed-dlls.txt` утверждён как есть (включая `ntdll.dll`, его тянет std).
+- `unsafe` только в `platform` и `metro-ui`, с `// SAFETY:`; `SetProcessDpiAwareness` — динамически; строки — через `l10n`.
+- Снимок экрана ВМ проверен вручную: «Привет, Windows 8.1 · WARP · Direct3D 9_3», 14,5 МиБ.
+- Замечания на будущее (не блокируют):
+  1. В ВМ режим без флагов — «Hardware 11_1», но это программный Microsoft Basic Render Driver. С задачи 0.4 `vm-run` по умолчанию запускает с `--max-feature-level=9_3`, чтобы ближе повторять SGX545.
+  2. CI ещё не запускался. Шаг `rustup show` в новых rustup может не ставить закреплённый nightly — если упадёт, заменить на `rustup toolchain install`.
+  3. Лог перезаписывается при каждом запуске — для прототипа нормально, в Фазе 1 заменить на `tracing` с ротацией.
+  4. Разрешение ВМ было 1280×720 вместо 1366×768 — исправляет владелец в снимке.
 
 ### 0.2. HTTPS на целевом таргете
 Статус: ready (после 0.1)

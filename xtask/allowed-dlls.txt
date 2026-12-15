@@ -1,0 +1,13 @@
+# Белый список системных DLL Windows 8.1 для yutate.exe (AGENTS.md, правило 11).
+# Новые DLL добавляет только оркестратор.
+# Имена сравниваются без учёта регистра.
+
+kernel32.dll
+ntdll.dll
+user32.dll
+ole32.dll
+oleaut32.dll
+d3d11.dll
+d2d1.dll
+dwrite.dll
+dcomp.dll

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/app",
+    "crates/metro-ui",
+    "crates/media",
+    "crates/yt-core",
+    "crates/updater",
+    "crates/platform",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+windows = { version = "0.58", default-features = false }
+windows-core = "0.58"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = "s"

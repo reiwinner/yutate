@@ -61,13 +61,14 @@ Handoff: (заполняет исполнитель)
     - Причина: тестовая ВМ собрана с уже установленными Visual C++ и .NET и не заметит такую зависимость, а планшет — заметит.
 
 ## Сборка и проверки
-Точные команды записываются сюда в задаче 0.1.
-- `cargo xtask check` — всё перед сдачей (включает `deps-check`).
-- `cargo xtask deps-check` — проверка таблицы импорта .exe по белому списку DLL.
-- `cargo xtask vm-run` — скопировать сборку в ВМ «test-myt», запустить и забрать логи и снимок экрана (появится в Фазе 0).
-- `cargo xtask build --release` — сборка x86 под `i686-win7-windows-msvc`.
-- `cargo xtask bench` — сценарий замеров (старт, память, прокрутка, видео) → `target/bench/*.json`.
-- Флаги запуска: `--warp`, `--max-feature-level=9_3`, `--perf-overlay`, `--log-level=debug`.
+Тулчейн закреплён в `rust-toolchain.toml` (`nightly-2026-12-15`, компоненты `rust-src`, `clippy`, `rustfmt`). Сборка под целевой таргет `i686-win7-windows-msvc` идёт через `xtask` с `-Z build-std=std,panic_abort` и `CARGO_TARGET_I686_WIN7_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"`.
+- `cargo xtask check` — полный прогон перед сдачей: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, сборка `i686-win7-windows-msvc` (+crt-static) и `deps-check`.
+- `cargo xtask build [--release]` — сборка `yutate.exe` под `i686-win7-windows-msvc` (+crt-static) → `target/i686-win7-windows-msvc/{debug|release}/yutate.exe`.
+- `cargo xtask run [--release] [-- <аргументы>]` — собрать и запустить `yutate.exe` на хосте.
+- `cargo xtask deps-check [--release]` — проверка таблиц импорта (обычной и delay-load) `yutate.exe` по белому списку `xtask/allowed-dlls.txt`.
+- `cargo xtask vm-run [--release] [--warp] [--max-feature-level=9_3] [--no-restore] [--gui]` — восстановить снимок «чистая Industry x86» в ВМ «test-myt» (данные входа из `vm.local.toml`), скопировать `yutate.exe`, запустить в интерактивной сессии и сохранить скриншот и лог в `target/vm-run/`.
+- `cargo xtask bench` — сценарий замеров (старт, память, прокрутка, видео) → `target/bench/*.json` (появится в следующих задачах).
+- Флаги запуска `yutate.exe`: `--warp`, `--max-feature-level=9_3`, `--log-file <путь>`, `--exit-after-ms <мс>` (позже также `--perf-overlay`, `--log-level=debug`).
 
 ## Где что лежит
 - PLAN.md — цели, ограничения, решения, архитектура, фазы, риски.

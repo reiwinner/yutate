@@ -1,0 +1,212 @@
+mod deps_check;
+mod vm_run;
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const TARGET_TRIPLE: &str = "i686-win7-windows-msvc";
+const TARGET_RUSTFLAGS: &str = "-C target-feature=+crt-static";
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask must live directly under workspace root")
+        .to_path_buf()
+}
+
+fn target_exe_path(root: &Path, release: bool) -> PathBuf {
+    let profile = if release { "release" } else { "debug" };
+    root.join("target")
+        .join(TARGET_TRIPLE)
+        .join(profile)
+        .join("yutate.exe")
+}
+
+fn run_cmd(cmd: &mut Command, label: &str) -> Result<(), String> {
+    println!("==> {label}");
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to start '{label}': {e}"))?;
+    if !status.success() {
+        return Err(format!("command '{label}' failed with {status}"));
+    }
+    Ok(())
+}
+
+fn cargo_cmd(root: &Path) -> Command {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = Command::new(cargo);
+    cmd.current_dir(root);
+    cmd
+}
+
+fn cmd_build(root: &Path, release: bool) -> Result<PathBuf, String> {
+    let mut cmd = cargo_cmd(root);
+    cmd.env(
+        "CARGO_TARGET_I686_WIN7_WINDOWS_MSVC_RUSTFLAGS",
+        TARGET_RUSTFLAGS,
+    );
+    cmd.args([
+        "build",
+        "-p",
+        "app",
+        "--bin",
+        "yutate",
+        "--target",
+        TARGET_TRIPLE,
+        "-Z",
+        "build-std=std,panic_abort",
+    ]);
+    if release {
+        cmd.arg("--release");
+    }
+    let label = if release {
+        "cargo build --release (i686-win7-windows-msvc, +crt-static)"
+    } else {
+        "cargo build (i686-win7-windows-msvc, +crt-static)"
+    };
+    run_cmd(&mut cmd, label)?;
+
+    let exe = target_exe_path(root, release);
+    if !exe.exists() {
+        return Err(format!("expected binary not found at {}", exe.display()));
+    }
+    Ok(exe)
+}
+
+fn cmd_run(root: &Path, release: bool, app_args: &[String]) -> Result<(), String> {
+    let exe = cmd_build(root, release)?;
+    let mut cmd = Command::new(&exe);
+    cmd.args(app_args);
+    run_cmd(&mut cmd, &format!("run {}", exe.display()))
+}
+
+fn cmd_deps_check(root: &Path, release: bool) -> Result<(), String> {
+    let exe = target_exe_path(root, release);
+    if !exe.exists() {
+        cmd_build(root, release)?;
+    }
+    let whitelist = root.join("xtask").join("allowed-dlls.txt");
+    deps_check::run_deps_check(&exe, &whitelist)
+}
+
+fn cmd_check(root: &Path) -> Result<(), String> {
+    // 1. Форматирование.
+    let mut fmt = cargo_cmd(root);
+    fmt.args(["fmt", "--all", "--", "--check"]);
+    run_cmd(&mut fmt, "cargo fmt --all -- --check")?;
+
+    // 2. Clippy на хосте (включая xtask).
+    let mut clippy_host = cargo_cmd(root);
+    clippy_host.args([
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]);
+    run_cmd(&mut clippy_host, "cargo clippy --workspace --all-targets")?;
+
+    // 3. Юнит-тесты.
+    let mut test = cargo_cmd(root);
+    test.args(["test", "--workspace"]);
+    run_cmd(&mut test, "cargo test --workspace")?;
+
+    // 4. Сборка под целевой таргет i686-win7-windows-msvc (+crt-static).
+    cmd_build(root, false)?;
+
+    // 5. Проверка таблицы импорта .exe по белому списку DLL.
+    cmd_deps_check(root, false)?;
+
+    println!("ALL CHECKS PASSED");
+    Ok(())
+}
+
+fn print_help() {
+    println!(
+        "\
+Usage: cargo xtask <command> [options]
+
+Commands:
+  check                     Run fmt, clippy (-D warnings), tests, target build, and deps-check
+  build [--release]         Build yutate.exe for {TARGET_TRIPLE} (+crt-static)
+  run [--release] [-- args] Build and run yutate.exe on the host
+  deps-check [--release]    Verify PE import table against xtask/allowed-dlls.txt
+  vm-run [options]          Build, copy and run yutate.exe in VirtualBox VM (vm.local.toml)
+      --release             Use release build
+      --warp                Pass --warp to yutate.exe
+      --max-feature-level=9_3
+      --no-restore          Do not restore snapshot before run
+      --gui                 Start VM with GUI instead of headless
+"
+    );
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    let root = workspace_root();
+    let res = match args[0].as_str() {
+        "check" => cmd_check(&root),
+        "build" => {
+            let release = args[1..].iter().any(|a| a == "--release");
+            cmd_build(&root, release).map(|_| ())
+        }
+        "run" => {
+            let mut release = false;
+            let mut app_args = Vec::new();
+            let mut after_sep = false;
+            for arg in &args[1..] {
+                if after_sep {
+                    app_args.push(arg.clone());
+                } else if arg == "--" {
+                    after_sep = true;
+                } else if arg == "--release" {
+                    release = true;
+                } else {
+                    app_args.push(arg.clone());
+                }
+            }
+            cmd_run(&root, release, &app_args)
+        }
+        "deps-check" => {
+            let release = args[1..].iter().any(|a| a == "--release");
+            cmd_deps_check(&root, release)
+        }
+        "vm-run" => {
+            let mut opts = vm_run::VmRunOptions::default();
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--release" => opts.release = true,
+                    "--warp" => opts.warp = true,
+                    "--max-feature-level=9_3" => opts.max_feature_level_9_3 = true,
+                    "--no-restore" => opts.no_restore = true,
+                    "--gui" => opts.gui = true,
+                    other => {
+                        if let Some(s) = other.strip_prefix("--snapshot=") {
+                            opts.snapshot = s.to_string();
+                        }
+                    }
+                }
+            }
+            cmd_build(&root, opts.release).and_then(|exe| vm_run::run_vm(&root, &exe, &opts))
+        }
+        other => Err(format!(
+            "unknown xtask subcommand '{other}'. Run `cargo xtask help`."
+        )),
+    };
+
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
