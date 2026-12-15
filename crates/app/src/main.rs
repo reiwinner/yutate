@@ -18,6 +18,7 @@ struct CliArgs {
     warp: bool,
     max_feature_level_9_3: bool,
     probe_net: bool,
+    probe_innertube: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -36,6 +37,7 @@ impl CliArgs {
                 "--warp" => args.warp = true,
                 "--max-feature-level=9_3" => args.max_feature_level_9_3 = true,
                 "--probe-net" => args.probe_net = true,
+                "--probe-innertube" => args.probe_innertube = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -111,6 +113,44 @@ fn main() {
         return;
     }
 
+    if cli.probe_innertube {
+        let _ = platform::attach_parent_console();
+        let mut emit = |line: &str| {
+            logger.log(line);
+            println!("{line}");
+        };
+        emit(&format!("yutate version={APP_VERSION}"));
+        emit("flags mode=probe_innertube");
+        if let Some(mem) = platform::query_memory_stats() {
+            emit(&format!(
+                "memory_before working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                mem.working_set_mib(),
+                mem.peak_working_set_mib(),
+                mem.commit_mib()
+            ));
+        }
+        match yt_core::run_probe_innertube(APP_VERSION, &mut emit) {
+            Ok(summary) => {
+                if let Some(mem) = platform::query_memory_stats() {
+                    emit(&format!(
+                        "memory_after working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                        mem.working_set_mib(),
+                        mem.peak_working_set_mib(),
+                        mem.commit_mib()
+                    ));
+                }
+                if summary.passed == 0 {
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => {
+                emit(&format!("error={e}"));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     logger.log(&format!("yutate version={APP_VERSION}"));
     logger.log(&format!(
         "flags warp={} max_feature_level_9_3={} probe_net={} exit_after_ms={:?}",
@@ -170,6 +210,7 @@ mod tests {
             "--warp",
             "--max-feature-level=9_3",
             "--probe-net",
+            "--probe-innertube",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -177,6 +218,7 @@ mod tests {
         assert!(cli.warp);
         assert!(cli.max_feature_level_9_3);
         assert!(cli.probe_net);
+        assert!(cli.probe_innertube);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }
