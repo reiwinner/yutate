@@ -18,6 +18,10 @@ publish = false
 [workspace.dependencies]
 windows = { version = "0.58", default-features = false }
 windows-core = "0.58"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time"] }
 
 [profile.release]
 lto = "thin"

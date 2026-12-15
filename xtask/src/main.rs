@@ -137,7 +137,9 @@ Commands:
   vm-run [options]          Build, copy and run yutate.exe in VirtualBox VM (vm.local.toml)
       --release             Use release build
       --warp                Pass --warp to yutate.exe
-      --max-feature-level=9_3
+      --max-feature-level=9_3  Pass --max-feature-level=9_3 (enabled by default)
+      --no-max-feature-level   Disable default --max-feature-level=9_3
+      --probe-net           Run headless --probe-net check (no window/screenshot)
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
 "
@@ -186,6 +188,8 @@ fn main() -> ExitCode {
                     "--release" => opts.release = true,
                     "--warp" => opts.warp = true,
                     "--max-feature-level=9_3" => opts.max_feature_level_9_3 = true,
+                    "--no-max-feature-level" => opts.max_feature_level_9_3 = false,
+                    "--probe-net" => opts.probe_net = true,
                     "--no-restore" => opts.no_restore = true,
                     "--gui" => opts.gui = true,
                     other => {

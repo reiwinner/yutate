@@ -66,9 +66,9 @@ Handoff: (заполняет исполнитель)
 - `cargo xtask build [--release]` — сборка `yutate.exe` под `i686-win7-windows-msvc` (+crt-static) → `target/i686-win7-windows-msvc/{debug|release}/yutate.exe`.
 - `cargo xtask run [--release] [-- <аргументы>]` — собрать и запустить `yutate.exe` на хосте.
 - `cargo xtask deps-check [--release]` — проверка таблиц импорта (обычной и delay-load) `yutate.exe` по белому списку `xtask/allowed-dlls.txt`.
-- `cargo xtask vm-run [--release] [--warp] [--max-feature-level=9_3] [--no-restore] [--gui]` — восстановить снимок «чистая Industry x86» в ВМ «test-myt» (данные входа из `vm.local.toml`), скопировать `yutate.exe`, запустить в интерактивной сессии и сохранить скриншот и лог в `target/vm-run/`.
+- `cargo xtask vm-run [--release] [--probe-net] [--no-max-feature-level] [--warp] [--no-restore] [--gui]` — восстановить снимок «чистая Industry x86» в ВМ «test-myt» (данные входа из `vm.local.toml`), скопировать `yutate.exe`, запустить и сохранить скриншот и лог в `target/vm-run/`. По умолчанию запуск идёт с `--max-feature-level=9_3` (как SGX545 на планшете); `--probe-net` — без окна и без входа на рабочий стол.
 - `cargo xtask bench` — сценарий замеров (старт, память, прокрутка, видео) → `target/bench/*.json` (появится в следующих задачах).
-- Флаги запуска `yutate.exe`: `--warp`, `--max-feature-level=9_3`, `--log-file <путь>`, `--exit-after-ms <мс>` (позже также `--perf-overlay`, `--log-level=debug`).
+- Флаги запуска `yutate.exe`: `--warp`, `--max-feature-level=9_3`, `--log-file <путь>`, `--exit-after-ms <мс>`, `--probe-net` (позже также `--perf-overlay`, `--log-level=debug`).
 
 ## Где что лежит
 - PLAN.md — цели, ограничения, решения, архитектура, фазы, риски.

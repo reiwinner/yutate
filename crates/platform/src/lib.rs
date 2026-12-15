@@ -3,7 +3,10 @@
 use std::mem::{size_of, transmute};
 
 use windows::core::{s, w, HRESULT};
-use windows::Win32::Foundation::{E_ACCESSDENIED, S_OK};
+use windows::Win32::Foundation::{E_ACCESSDENIED, INVALID_HANDLE_VALUE, S_OK};
+use windows::Win32::System::Console::{
+    AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -52,8 +55,26 @@ impl MemoryStats {
         self.working_set_bytes as f64 / (1024.0 * 1024.0)
     }
 
+    pub fn peak_working_set_mib(self) -> f64 {
+        self.peak_working_set_bytes as f64 / (1024.0 * 1024.0)
+    }
+
     pub fn commit_mib(self) -> f64 {
         self.commit_bytes as f64 / (1024.0 * 1024.0)
+    }
+}
+
+/// Подключает консоль родительского процесса (Windows XP+: `AttachConsole` из `kernel32.dll`),
+/// если stdout ещё не перенаправлен. Нужно для CLI-режимов (`--probe-net`) в GUI-бинарнике.
+pub fn attach_parent_console() -> bool {
+    // SAFETY: `GetStdHandle` и `AttachConsole` — стандартные функции `kernel32.dll` (Windows XP+).
+    unsafe {
+        if let Ok(handle) = GetStdHandle(STD_OUTPUT_HANDLE) {
+            if !handle.is_invalid() && handle != INVALID_HANDLE_VALUE {
+                return false;
+            }
+        }
+        AttachConsole(ATTACH_PARENT_PROCESS).is_ok()
     }
 }
 

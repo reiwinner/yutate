@@ -81,14 +81,67 @@ Handoff:
   4. Разрешение ВМ было 1280×720 вместо 1366×768 — исправляет владелец в снимке.
 
 ### 0.2. HTTPS на целевом таргете
-Статус: ready (после 0.1)
+Статус: done
 Зачем: TLS и корневые сертификаты не должны зависеть от Windows 8.1 (D-009).
 Сделать:
 - `reqwest` + `rustls` (провайдер ring) + `webpki-roots`, tokio с 2 рабочими потоками.
 - Режим `yutate --probe-net`: GET `https://www.youtube.com/`, `https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg`, `https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest`. Вывести статус, версию TLS, время, размер ответа.
 Приёмка: на стенде A все запросы — 200; прирост размера .exe и памяти записан.
 Handoff:
-Ревью:
+- **Что сделано:**
+  - В workspace (`Cargo.toml`, `crates/app/Cargo.toml`) добавлен HTTPS-стек с минимальными фичами (`default-features = false`, без `native-tls`/SChannel, без системного хранилища сертификатов, без `aws-lc-rs`, без `encoding_rs`/`winreg`): `reqwest 0.12.28` (`rustls-tls-webpki-roots`, `http2`), `rustls 0.23.49` (`ring`, `std`, `tls12`), `webpki-roots 1.0.12`, `tokio 1.54.2` (`rt-multi-thread`, `net`, `time`).
+  - Реализован `crates/app/src/net_probe.rs` (без `unsafe`) и CLI-флаг `--probe-net` в `crates/app/src/main.rs`: работает без создания окна (лог в `--log-file` или `%LOCALAPPDATA%\Yutate\yutate.log` + stdout через `platform::attach_parent_console()`). Использует `tokio` с 2 рабочими потоками (`yutate-net`), `rustls::crypto::ring::default_provider()`, `webpki_roots::TLS_SERVER_ROOTS` (112 корневых сертификатов), ALPN `h2`/`http/1.1`, `https_only(true)`, `User-Agent: Yutate/<версия>`, явные лимиты (`connect_timeout=15s`, `timeout=30s`, `pool_max_idle_per_host=4`, `pool_idle_timeout=30s`, потоковое чтение тела чанками с лимитом `MAX_PROBE_BODY_BYTES=16 MiB`). Для точного определения согласованной версии TLS (`TLSv1.3`/`TLSv1.2`) используется прозрачная обёртка `TlsVersionObserver` над `WebPkiServerVerifier` (без ослабления проверки сертификатов и без доступа к ключам, с отключённым TLS resumption в режиме пробы).
+  - В `crates/platform/src/lib.rs` добавлены `MemoryStats::peak_working_set_mib()` и `attach_parent_console()` (`GetStdHandle`/`AttachConsole` из `kernel32.dll`, Windows XP+, с `// SAFETY:`).
+  - В `xtask/src/vm_run.rs` и `xtask/src/main.rs`: `--max-feature-level=9_3` сделан значением по умолчанию (добавлен `--no-max-feature-level` для отключения), добавлен режим `vm-run --probe-net` (запуск без окна и без входа на рабочий стол через `VBoxManage guestcontrol run`) и вывод фактического разрешения PNG-скриншота (`IHDR`).
+  - Добавлены юнит-тесты: 3 в `crates/app/src/net_probe.rs`, проверка `--probe-net` в `crates/app/src/main.rs`, 2 в `xtask/src/vm_run.rs`.
+- **Обоснование зависимостей (AGENTS.md, правило 5):**
+  - `reqwest 0.12.28` (`MIT OR Apache-2.0`, архив `.crate` 157 КБ): HTTP/1.1 + HTTP/2 клиент с `rustls` + `webpki-roots`; собирается на `i686-win7-windows-msvc`.
+  - `rustls 0.23.49` (`Apache-2.0 OR ISC OR MIT`, архив `.crate` 390 КБ): современная реализация TLS 1.2/1.3 на Rust без зависимости от SChannel Windows 8.1; собирается на `i686-win7-windows-msvc`.
+  - `ring 0.17.14` (`Apache-2.0 AND ISC`, архив `.crate` 1.50 МБ, транзитивно через `rustls`): криптопровайдер для `rustls`; C/MASM компилируется статически с `/MT` на `i686-win7-windows-msvc` средствами VS Build Tools без CMake/NASM/Perl (без `vcruntime*`/`ucrt*`).
+  - `webpki-roots 1.0.12` (`CDLA-Permissive-2.0`, архив `.crate` 200 КБ): 112 встроенных корневых сертификатов Mozilla, независимость от устаревшего хранилища сертификатов 8.1; собирается на `i686-win7-windows-msvc`.
+  - `tokio 1.54.2` (`MIT`, архив `.crate` 988 КБ): асинхронный рантайм для фоновых задач (2 рабочих потока по PLAN.md §4); собирается на `i686-win7-windows-msvc`.
+  - Суммарный вклад всего стека (включая транзитивные `hyper`, `h2`, `url`/`idna`/`icu_*_data`) в release `yutate.exe`: **+2 307 072 байт (+2.20 МиБ)**, итоговый размер **2.45 МиБ** (бюджет PLAN.md §7 ≤ 15 МБ).
+- **Новые системные DLL (для решения оркестратора по `xtask/allowed-dlls.txt`, правило 11):**
+  - `xtask/allowed-dlls.txt` **не расширялся**.
+  - По `deps-check` и `dumpbin /imports` (release и debug): **0** runtime-зависимостей (`vcruntime*`, `msvcp*`, `api-ms-win-crt-*`) и **0** Win10+ API (`bcryptprimitives.dll` / `ProcessPrng` отсутствуют).
+  - Появились ровно **3 новые системные DLL Windows 8.1** (всего 12 DLL = 9 из 0.1 + 3 новые):
+    1. `ws2_32.dll` (Windows 2000+): Winsock2 (`WSAStartup`, `WSASocketW`, `WSAGetLastError`, `WSASend`, `WSAIoctl`, `getaddrinfo`, `freeaddrinfo`, `connect`, `bind`, `send`, `recv`, `shutdown`, `closesocket`, `setsockopt`, `getsockopt`, `ioctlsocket`, `getpeername`, `getsockname`) — TCP и DNS (`std::net`, `tokio`, `mio`, `socket2`).
+    2. `bcrypt.dll` (Windows Vista+): только `BCryptGenRandom` — CSPRNG в `ring 0.17.14`.
+    3. `advapi32.dll` (Windows XP+): только `SystemFunction036` (`RtlGenRandom`) — CSPRNG в `getrandom 0.2.17` на `i686-win7-windows-msvc`.
+- **Проверки и цифры:**
+  - `cargo fmt --all -- --check`: **PASS**; `cargo clippy --workspace --all-targets -- -D warnings`: **PASS** (0 предупреждений); `cargo test --workspace`: **PASS** (9 тестов: 5 в `app`, 4 в `xtask`); `cargo xtask build` и `cargo xtask build --release` (`i686-win7-windows-msvc`, `+crt-static`): **PASS**.
+  - `cargo xtask check`: шаги 1–4 **PASS**; шаг 5 (`deps-check`) останавливается только на 3 новых системных DLL (`advapi32.dll`, `bcrypt.dll`, `ws2_32.dll`), т.к. белый список не изменялся исполнителем.
+  - **Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`):**
+    - release: **2 565 120 байт (~2.45 МиБ)** vs 0.1 `258 048 байт (~252 КБ)` → прирост **+2 307 072 байт (+2.20 МиБ)**;
+    - debug: **8 329 728 байт (~7.94 МиБ)** vs 0.1 `919 552 байт (~898 КБ)` → прирост **+7 410 176 байт (+7.07 МиБ)**.
+  - **Стенд A — ВМ `test-myt` (Windows Embedded 8.1 Industry x86, release, снимок «чистая Industry x86» не менялся):**
+    - `cargo xtask vm-run --release --probe-net` (без окна, без входа на рабочий стол, `exit=0`, `passed=3/3`):
+      - `https://www.youtube.com/`: статус **200**, **TLSv1.3**, HTTP/2.0, **701 мс**, **971 343 байт**;
+      - `https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg`: статус **200**, **TLSv1.3**, HTTP/2.0, **359 мс**, **10 303 байт**;
+      - `https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest`: статус **200**, **TLSv1.3**, HTTP/2.0, **357 мс**, **40 150 байт**;
+      - Память (`--probe-net`): до создания tokio/reqwest — Working Set **3.19 МиБ**, Commit **0.71 МиБ**; после 3 запросов (рантайм и клиент живы) — Working Set **6.27 МиБ** (Peak **6.31 МиБ**), Commit **1.58 МиБ** → прирост сетевого рантайма **+3.08 МиБ WS** (+3.12 МиБ peak) / **+0.87 МиБ Commit**.
+    - `cargo xtask vm-run --release` (GUI-окно, `--max-feature-level=9_3` по умолчанию):
+      - Скриншот `target/vm-run/screenshot-default-9_3.png` проверен визуально и по IHDR: **1366×768**, чётко виден текст «Привет, Windows 8.1 · Hardware · Direct3D 9_3», `client=1350x729`;
+      - Память GUI: Working Set **15.39 МиБ**, Commit **2.60 МиБ** vs 0.1 (`14.47 МиБ` WS / `2.58 МиБ` Commit) → прирост образа в простое GUI **+0.92 МиБ WS** / **+0.02 МиБ Commit**.
+  - **Стенд C — хост Windows 10/11 (`cargo xtask run --release -- --probe-net`, `exit=0`, `passed=3/3`):**
+    - `https://www.youtube.com/`: **200**, **TLSv1.3**, HTTP/2.0, **553 мс**, **971 789 байт**;
+    - `https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg`: **200**, **TLSv1.3**, HTTP/2.0, **207 мс**, **10 303 байт**;
+    - `https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest`: **200**, **TLSv1.3**, HTTP/2.0, **251 мс**, **40 150 байт**;
+    - Память: до WS **9.17 МиБ** / Commit **1.75 МиБ** → после WS **12.57 МиБ** (Peak **12.57 МиБ**) / Commit **2.75 МиБ** (**+3.40 МиБ WS** / **+1.00 МиБ Commit**).
+- **Оценка памяти новых структур (правило 4):**
+  - В `.rdata` образа: таблица `webpki-roots` (112 корневых сертификатов, ~200 КБ) и таблицы `idna`/`icu_*_data` (~644 КБ `.rdata` суммарно в `.exe`).
+  - В рантайме: `tokio` (2 рабочих потока) + `rustls::ClientConfig` + `reqwest::Client` (`pool_max_idle_per_host = 4`, `pool_idle_timeout = 30s`) → ~3.1 МиБ Working Set (~0.9 МиБ Commit) на Windows 8.1 x86; тела ответов в `--probe-net` читаются потоково с лимитом 16 МиБ без удержания в RAM.
+- **Что не сделано / вопросы / предложения:**
+  - Ждёт утверждения оркестратором добавления `ws2_32.dll`, `bcrypt.dll`, `advapi32.dll` в `xtask/allowed-dlls.txt` — после этого `cargo xtask check` и CI станут полностью зелёными.
+  - Предложение к `AGENTS.md`: обновить описание флагов `cargo xtask vm-run` (`--max-feature-level=9_3` по умолчанию, добавлены `--no-max-feature-level` и `--probe-net`).
+  - Наблюдение: в `rustls 0.23.49` функция `rustls::crypto::ring::default_provider()` помечена `#[deprecated]` («no support for post-quantum algorithms»); в `net_probe.rs` подавлено `#[allow(deprecated)]`, т.к. D-009 / карточка 0.2 явно фиксируют `ring`.
+Ревью (оркестратор, 2026-12-16): **принято**.
+- Стек минимальный (без native-tls/SChannel и системного хранилища), лицензии совместимы. Рост .exe +2,2 МиБ (итог 2,45 МиБ) — в бюджете ≤ 15 МБ.
+- `TlsVersionObserver` полностью делегирует проверку `WebPkiServerVerifier` и только запоминает версию TLS — проверка сертификатов не ослаблена; отключение resumption — только в режиме пробы.
+- Новые DLL `ws2_32.dll`, `bcrypt.dll`, `advapi32.dll` есть в Windows 8.1 — добавлены в белый список. Win10+ API (`ProcessPrng`) нет.
+- Стенд A: 3/3 по 200, TLS 1.3 + HTTP/2; сетевой рантайм +3,1 МиБ WS. Разрешение ВМ 1366×768 подтверждено.
+- Предложение по AGENTS.md (флаги `vm-run`) внесено оркестратором.
+- На будущее: `ring::default_provider()` в rustls помечен устаревшим (нет постквантовых алгоритмов). Оставляем ring (aws-lc-rs требует CMake/NASM и не проверен на i686-win7); `#[allow(deprecated)]` — только в одном месте, вынести в общий HTTP-модуль в Фазе 1.
 
 ### 0.3. yt-dlp на Windows 8.1 x86 — главная проверка
 Статус: ready (после 0.1)

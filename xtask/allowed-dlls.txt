@@ -11,3 +11,8 @@ d3d11.dll
 d2d1.dll
 dwrite.dll
 dcomp.dll
+
+# Добавлено в 0.2 (сеть), утверждено оркестратором 2026-12-16:
+ws2_32.dll
+bcrypt.dll
+advapi32.dll

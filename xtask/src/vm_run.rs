@@ -16,6 +16,7 @@ pub struct VmRunOptions {
     pub release: bool,
     pub warp: bool,
     pub max_feature_level_9_3: bool,
+    pub probe_net: bool,
     pub no_restore: bool,
     pub gui: bool,
     pub snapshot: String,
@@ -26,7 +27,8 @@ impl Default for VmRunOptions {
         Self {
             release: false,
             warp: false,
-            max_feature_level_9_3: false,
+            max_feature_level_9_3: true,
+            probe_net: false,
             no_restore: false,
             gui: false,
             snapshot: DEFAULT_SNAPSHOT.to_string(),
@@ -240,6 +242,16 @@ fn guest_cmd(vbox: &Path, cfg: &VmConfig, cmdline: &str, label: &str) -> Result<
     )
 }
 
+fn read_png_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((w, h))
+}
+
 pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), String> {
     let cfg = load_vm_config(&root.join("vm.local.toml"))?;
     let vbox = find_vboxmanage()?;
@@ -248,11 +260,15 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
 
-    let suffix = match (opts.warp, opts.max_feature_level_9_3) {
-        (true, true) => "warp-9_3",
-        (true, false) => "warp",
-        (false, true) => "default-9_3",
-        (false, false) => "default",
+    let suffix = if opts.probe_net {
+        "probe-net"
+    } else {
+        match (opts.warp, opts.max_feature_level_9_3) {
+            (true, true) => "warp-9_3",
+            (true, false) => "warp",
+            (false, true) => "default-9_3",
+            (false, false) => "default",
+        }
     };
 
     if !opts.no_restore {
@@ -287,7 +303,9 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
 
     println!("vm-run: waiting for Guest Additions in '{}'...", cfg.name);
     wait_for_guest_ready(&vbox, &cfg, Duration::from_secs(120))?;
-    ensure_desktop_logged_in(&vbox, &cfg)?;
+    if !opts.probe_net {
+        ensure_desktop_logged_in(&vbox, &cfg)?;
+    }
 
     let guest_exe = format!(r"C:\Users\{}\yutate.exe", cfg.user);
     let guest_log = format!(r"C:\Users\{}\yutate.log", cfg.user);
@@ -317,6 +335,66 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         ],
         "guestcontrol copyto",
     )?;
+
+    if opts.probe_net {
+        println!("vm-run: running headless yutate.exe --probe-net in VM...");
+        let probe_run_res = run_vbox(
+            &vbox,
+            &[
+                "guestcontrol",
+                &cfg.name,
+                "run",
+                "--username",
+                &cfg.user,
+                "--password",
+                &cfg.password,
+                "--exe",
+                &guest_exe,
+                "--",
+                "yutate.exe",
+                "--probe-net",
+                "--log-file",
+                &guest_log,
+            ],
+            "guestcontrol run --probe-net",
+        );
+
+        let host_log_path = out_dir.join(format!("yutate-{suffix}.log"));
+        let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
+        let copy_res = run_vbox(
+            &vbox,
+            &[
+                "guestcontrol",
+                &cfg.name,
+                "copyfrom",
+                "--username",
+                &cfg.user,
+                "--password",
+                &cfg.password,
+                &guest_log,
+                host_log_str,
+            ],
+            "guestcontrol copyfrom",
+        );
+
+        if let Ok(()) = copy_res.map(|_| ()) {
+            if let Ok(log_text) = fs::read_to_string(&host_log_path) {
+                println!("--- VM log ({}) ---", host_log_path.display());
+                print!("{log_text}");
+                println!("--- end VM log ---");
+                probe_run_res?;
+                if !log_text.contains("status=probe_net_ok") {
+                    return Err(
+                        "yutate.exe --probe-net did not report probe_net_ok in VM log".to_string(),
+                    );
+                }
+                return Ok(());
+            }
+        }
+
+        probe_run_res?;
+        return Err("failed to fetch yutate-probe-net.log from VM".to_string());
+    }
 
     let mut extra_flags = String::new();
     if opts.warp {
@@ -372,7 +450,14 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         &["controlvm", &cfg.name, "screenshotpng", screenshot_str],
         "screenshotpng",
     )?;
-    println!("vm-run: saved screenshot -> {}", screenshot_path.display());
+    if let Some((w, h)) = read_png_dimensions(&screenshot_path) {
+        println!(
+            "vm-run: saved screenshot -> {} ({w}x{h})",
+            screenshot_path.display()
+        );
+    } else {
+        println!("vm-run: saved screenshot -> {}", screenshot_path.display());
+    }
 
     // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms 10000).
     thread::sleep(Duration::from_secs(7));
@@ -412,4 +497,32 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_vm_run_enables_feature_level_9_3() {
+        let opts = VmRunOptions::default();
+        assert!(opts.max_feature_level_9_3);
+        assert!(!opts.warp);
+        assert!(!opts.probe_net);
+    }
+
+    #[test]
+    fn parses_png_ihdr_dimensions() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&1366u32.to_be_bytes());
+        png.extend_from_slice(&768u32.to_be_bytes());
+
+        let tmp = std::env::temp_dir().join("yutate-test-ihdr.png");
+        fs::write(&tmp, &png).unwrap();
+        assert_eq!(read_png_dimensions(&tmp), Some((1366, 768)));
+        let _ = fs::remove_file(&tmp);
+    }
 }

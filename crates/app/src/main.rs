@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod l10n;
+mod net_probe;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -16,6 +17,7 @@ const DEFAULT_HEIGHT: i32 = 768;
 struct CliArgs {
     warp: bool,
     max_feature_level_9_3: bool,
+    probe_net: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -33,6 +35,7 @@ impl CliArgs {
             match arg {
                 "--warp" => args.warp = true,
                 "--max-feature-level=9_3" => args.max_feature_level_9_3 = true,
+                "--probe-net" => args.probe_net = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -90,10 +93,28 @@ fn main() {
     let cli = CliArgs::parse(std::env::args().skip(1));
     let logger = SimpleLogger::new(cli.log_file.clone());
 
+    if cli.probe_net {
+        let _ = platform::attach_parent_console();
+        let mut emit = |line: &str| {
+            logger.log(line);
+            println!("{line}");
+        };
+        emit(&format!("yutate version={APP_VERSION}"));
+        emit(&format!(
+            "flags mode=probe_net warp={} max_feature_level_9_3={} exit_after_ms={:?}",
+            cli.warp, cli.max_feature_level_9_3, cli.exit_after_ms
+        ));
+        if let Err(e) = net_probe::run_probe_net(APP_VERSION, &mut emit) {
+            emit(&format!("error={e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
+
     logger.log(&format!("yutate version={APP_VERSION}"));
     logger.log(&format!(
-        "flags warp={} max_feature_level_9_3={} exit_after_ms={:?}",
-        cli.warp, cli.max_feature_level_9_3, cli.exit_after_ms
+        "flags warp={} max_feature_level_9_3={} probe_net={} exit_after_ms={:?}",
+        cli.warp, cli.max_feature_level_9_3, cli.probe_net, cli.exit_after_ms
     ));
 
     match platform::enable_per_monitor_dpi() {
@@ -120,8 +141,9 @@ fn main() {
         ));
         if let Some(mem) = platform::query_memory_stats() {
             logger.log(&format!(
-                "memory working_set_mib={:.2} commit_mib={:.2} working_set_bytes={}",
+                "memory working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2} working_set_bytes={}",
                 mem.working_set_mib(),
+                mem.peak_working_set_mib(),
                 mem.commit_mib(),
                 mem.working_set_bytes
             ));
@@ -147,12 +169,14 @@ mod tests {
         let cli = CliArgs::parse([
             "--warp",
             "--max-feature-level=9_3",
+            "--probe-net",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
         ]);
         assert!(cli.warp);
         assert!(cli.max_feature_level_9_3);
+        assert!(cli.probe_net);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }
