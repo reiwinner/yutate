@@ -1,6 +1,7 @@
 //! Базовые виджеты оболочки Yutate в стиле Windows 8.1 Modern UI.
 
 pub mod button;
+pub mod hud_logic;
 pub mod progress_ring;
 pub mod status_view;
 pub mod text_input;

@@ -81,6 +81,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Состояния: загрузка («Готовлю видео…» с ProgressRing), ошибка с одной кнопкой («Повторить» / «Обновить видеодвижок»).
 - Извлечение стартует при открытии страницы (не дожидаясь Play); видео начинает играть само.
 - Запись в локальную историю (интерфейс истории — из B3).
+- Логика HUD готова у оркестратора: `metro_ui::widgets::hud_logic` — `SeekBar` (зона касания 40 px, перемотка один раз при отпускании), `TapDetector` (одиночный тап = показать/спрятать HUD с задержкой 300 мс, двойной слева/справа = ∓10 с, серия тапов продолжает перемотку, двойной в центре = полный экран), `AutoHide` (3 с, держится на паузе/перетаскивании), `key_command`, `format_position`, `clamp_seek`. Странице остаётся рисовать и вызывать.
 - Данные: `crate::services` — `request(ctx, DataRequest::Video(id))` и `DataRequest::Streams(id)`, ответ в `on_message` через `services::take_reply(&msg, ticket)`; текст ошибки — `ctx.strings().error_text(e.l10n_key)`, при `e.engine_update_suggested` — кнопка «Обновить видеодвижок» → `services::maybe_update_engine(ctx, true)`.
 Приёмка: в ВМ сценарий «результаты поиска → видео → перемотка → качество → полный экран → назад → другое видео» работает; снимки экрана в Handoff; память при 720p ≤ 250 МиБ.
 
