@@ -1,8 +1,17 @@
 //! Видеоплеер на базе Media Foundation (`IMFMediaEngine` + `IMFDXGIDeviceManager` + MSE).
 //! Все используемые API доступны в Windows 8.1 (минимальная ОС — Windows 8.0 / 8.1).
 
+pub mod dash_net;
 pub mod mse;
+pub mod player;
 pub mod sidx;
+
+pub use dash_net::sanitize_url_for_log;
+pub use mse::{detect_codec_caps_headless, TimeRange};
+pub use player::{
+    BufferStatus, PlaybackMode, Player, PlayerError, PlayerErrorKind, PlayerEvent, PlayerState,
+    QualityChoice,
+};
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -12,6 +21,7 @@ use windows::Win32::Foundation::{HANDLE, RECT};
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
     IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
@@ -193,6 +203,50 @@ impl Drop for MfGuard {
     }
 }
 
+/// Создаёт `IMFDXGIDeviceManager` и привязывает его к общему `ID3D11Device` (Windows 8+).
+pub(crate) fn create_dxgi_device_manager(
+    d3d_device: &ID3D11Device,
+) -> Result<(IMFDXGIDeviceManager, u32), String> {
+    if let Ok(mt) = d3d_device.cast::<ID3D10Multithread>() {
+        // SAFETY: `ID3D10Multithread::SetMultithreadProtected` доступен на D3D11-устройстве с Windows 7.
+        unsafe {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+    }
+
+    let mut reset_token: u32 = 0;
+    let mut dxgi_manager_opt: Option<IMFDXGIDeviceManager> = None;
+    // SAFETY: `MFCreateDXGIDeviceManager` — стандартный API `mfplat.dll` (Windows 8+).
+    unsafe {
+        MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_manager_opt)
+            .map_err(|e| format!("MFCreateDXGIDeviceManager failed: {e}"))?;
+    }
+    let dxgi_manager =
+        dxgi_manager_opt.ok_or_else(|| "MFCreateDXGIDeviceManager returned null".to_string())?;
+    // SAFETY: `d3d_device` валиден и соответствует `reset_token`.
+    unsafe {
+        dxgi_manager
+            .ResetDevice(d3d_device, reset_token)
+            .map_err(|e| format!("IMFDXGIDeviceManager::ResetDevice failed: {e}"))?;
+    }
+    Ok((dxgi_manager, reset_token))
+}
+
+/// Принудительно сбрасывает отложенные ресурсы D3D11 и DXGI (`IDXGIDevice3::Trim`, Windows 8.1+)
+/// после остановки плеера.
+pub(crate) fn flush_d3d11_device(d3d_device: &ID3D11Device) {
+    // SAFETY: `GetImmediateContext` / `Flush` (Windows 7+) и `IDXGIDevice3::Trim` (Windows 8.1+).
+    unsafe {
+        if let Ok(ctx) = d3d_device.GetImmediateContext() {
+            ctx.ClearState();
+            ctx.Flush();
+        }
+        if let Ok(dxgi3) = d3d_device.cast::<IDXGIDevice3>() {
+            dxgi3.Trim();
+        }
+    }
+}
+
 /// Видеоплеер на базе `IMFMediaEngine` + `IMFMediaEngineEx` в режиме DXGI + DirectComposition.
 ///
 /// Порядок полей важен для `Drop`: сначала освобождаются COM-интерфейсы Media Engine и DXGI Manager,
@@ -213,32 +267,23 @@ impl MediaEnginePlayer {
         on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(Self, Receiver<MediaEvent>), String> {
         let mf_guard = MfGuard::startup()?;
+        let (dxgi_manager, _) = create_dxgi_device_manager(d3d_device)?;
+        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup)
+    }
 
-        // Включаем потокобезопасность D3D11-устройства: Media Foundation обращается к нему из фоновых потоков.
-        if let Ok(mt) = d3d_device.cast::<ID3D10Multithread>() {
-            // SAFETY: `ID3D10Multithread::SetMultithreadProtected` доступен на D3D11-устройстве с Windows 7.
-            unsafe {
-                let _ = mt.SetMultithreadProtected(true);
-            }
-        }
+    pub(crate) fn new_shared(
+        dxgi_manager: IMFDXGIDeviceManager,
+        on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, Receiver<MediaEvent>), String> {
+        let mf_guard = MfGuard::startup()?;
+        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup)
+    }
 
-        // Создаём DXGI Device Manager и привязываем к нему наш ID3D11Device (Windows 8+).
-        let mut reset_token: u32 = 0;
-        let mut dxgi_manager_opt: Option<IMFDXGIDeviceManager> = None;
-        // SAFETY: `MFCreateDXGIDeviceManager` — стандартный API `mfplat.dll` (Windows 8+).
-        unsafe {
-            MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_manager_opt)
-                .map_err(|e| format!("MFCreateDXGIDeviceManager failed: {e}"))?;
-        }
-        let dxgi_manager = dxgi_manager_opt
-            .ok_or_else(|| "MFCreateDXGIDeviceManager returned null".to_string())?;
-        // SAFETY: `d3d_device` валиден и соответствует `reset_token`.
-        unsafe {
-            dxgi_manager
-                .ResetDevice(d3d_device, reset_token)
-                .map_err(|e| format!("IMFDXGIDeviceManager::ResetDevice failed: {e}"))?;
-        }
-
+    fn create_with_dxgi_manager(
+        dxgi_manager: IMFDXGIDeviceManager,
+        mf_guard: MfGuard,
+        on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, Receiver<MediaEvent>), String> {
         let (tx, rx) = mpsc::channel();
         let notify: IMFMediaEngineNotify = MediaEngineCallback {
             tx,
@@ -371,6 +416,60 @@ impl MediaEnginePlayer {
         }
     }
 
+    pub fn set_volume(&self, volume: f64) -> Result<(), String> {
+        let v = volume.clamp(0.0, 1.0);
+        // SAFETY: `IMFMediaEngine::SetVolume` доступен с Windows 8.
+        unsafe {
+            self.engine
+                .SetVolume(v)
+                .map_err(|e| format!("IMFMediaEngine::SetVolume({v:.2}) failed: {e}"))
+        }
+    }
+
+    pub fn volume(&self) -> f64 {
+        // SAFETY: `IMFMediaEngine::GetVolume` доступен с Windows 8.
+        unsafe { self.engine.GetVolume().clamp(0.0, 1.0) }
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<(), String> {
+        // SAFETY: `IMFMediaEngine::SetMuted` доступен с Windows 8.
+        unsafe {
+            self.engine
+                .SetMuted(muted)
+                .map_err(|e| format!("IMFMediaEngine::SetMuted({muted}) failed: {e}"))
+        }
+    }
+
+    pub fn set_auto_play(&self, auto_play: bool) -> Result<(), String> {
+        // SAFETY: `IMFMediaEngine::SetAutoPlay` доступен с Windows 8.
+        unsafe {
+            self.engine
+                .SetAutoPlay(auto_play)
+                .map_err(|e| format!("IMFMediaEngine::SetAutoPlay({auto_play}) failed: {e}"))
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        // SAFETY: `IMFMediaEngine::GetMuted` доступен с Windows 8.
+        unsafe { self.engine.GetMuted().as_bool() }
+    }
+
+    /// Возвращает буферизованные диапазоны `IMFMediaEngine::GetBuffered()`.
+    pub fn buffered_ranges(&self) -> Vec<mse::TimeRange> {
+        // SAFETY: `IMFMediaEngine::GetBuffered` возвращает `IMFMediaTimeRange` (Windows 8+).
+        let Ok(tr) = (unsafe { self.engine.GetBuffered() }) else {
+            return Vec::new();
+        };
+        let len = unsafe { tr.GetLength() };
+        let mut out = Vec::with_capacity(len as usize);
+        for i in 0..len {
+            if let (Ok(start), Ok(end)) = (unsafe { tr.GetStart(i) }, unsafe { tr.GetEnd(i) }) {
+                out.push(mse::TimeRange { start, end });
+            }
+        }
+        out
+    }
+
     /// Обновляет целевой прямоугольник вывода видео в Windowless Swapchain.
     pub fn update_video_rect(&self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1) as i32;
@@ -470,8 +569,11 @@ impl MediaEnginePlayer {
     pub fn shutdown(&mut self) {
         if !self.is_shutdown {
             self.is_shutdown = true;
-            // SAFETY: явное завершение `IMFMediaEngine` до освобождения ресурсов.
-            let _ = unsafe { self.engine.Shutdown() };
+            // SAFETY: явная остановка и завершение `IMFMediaEngine` до освобождения ресурсов.
+            unsafe {
+                let _ = self.engine.Pause();
+                let _ = self.engine.Shutdown();
+            }
         }
     }
 }

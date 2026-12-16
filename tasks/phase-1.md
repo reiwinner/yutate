@@ -60,9 +60,30 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 Не делать: интерфейс, плеер.
 Приёмка: в ВМ `--extract` для 5 видео из `tests/videos.toml`: быстрый путь ≤ 6 с, полный путь срабатывает на 18+/embed видео; ошибки — понятным текстом; обновление yt-dlp проверено (с подменой версии на старую); юнит-тесты разбора JSON на фикстурах.
 
+**Handoff (проверка 1.A1 в ВМ, поток А, ветка `t/1.a2-player`, 2026-12-16):**
+- **Инструментарий проверки (`xtask vm-run`):**
+  - Добавлены флаги `--cli="<аргументы yutate>"` (headless-запуск без окна и входа на рабочий стол с перенаправлением stdout/stderr в `target/vm-run/yutate-cli.log`, очистка старого локального лога перед `copyfrom`) и `--tools=<папка>` (упаковка в несжатый ZIP, копирование в ВМ и распаковка в `C:\Users\<user>\tools\` рядом с `yutate.exe`).
+  - Собрана папка `target\vm-tools`: `target\tools\ytdlp-unpacked` (`yt-dlp_x86.exe`, версия `2026.12.14.235905`, `VERSION.txt`) → `tools\yt-dlp\`, официальная MinGW-сборка quickjs-ng `qjs-upstream-x86.exe` (`0.18.0`, D-025) → `tools\qjs.exe`, 41 DLL app-local UCRT из Windows 10 SDK (`Redist\ucrt\DLLs\x86`) → `tools\yt-dlp\` и `tools\yt-dlp\_internal\`.
+  - В `crates/app/src/cli_tools.rs::run_extract` подключён учёт успехов/сбоев `engine_layout().report_extraction(...)` (аналогично `services::note_engine_result`), чтобы сценарий «3 сбоя → откат» проверялся через `--extract`.
+- **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry Enterprise x86, снимок «чистая Industry x86» не менялся; в `VBox.log` подтверждено `HM: HMR3Init: AMD-V w/ nested paging`, NEM выключен):**
+  - `--extract` для видео из `tests/videos.toml` (+ контрольное удалённое):
+    1. `YE7VzlLtp-4` (обычное, Big Buck Bunny): `ok=true`, `stage=Fast`, **5 413 мс** (повтор/обновлённый: 4 466–4 884 мс, ≤ 6 с ✅), 5 качеств (`720p · H.264` itag 136+140 … `144p · H.264`), кэш `from_cache=true elapsed_ms=0`.
+    2. `dQw4w9WgXcQ` (музыкальное, Rick Astley): `ok=true`, `stage=Fast`, **4 682 мс** (≤ 6 с ✅), 6 качеств (`1080p`…`144p`, default `720p · H.264` itag 136+140), кэш `0 мс`.
+    3. `C0DPdy98e4c` (короткое, 18 с): `ok=true`, `stage=Fast`, **4 238 мс** (≤ 6 с ✅), 4 качества (`480p`…`144p`, default `480p · H.264` itag 135+140), кэш `0 мс`.
+    4. `07FYdnEawAQ` (18+ без cookies): Fast → Full, `ok=false`, `kind=AgeRestricted`, `l10n_key=error_age_restricted`, `update_suggested=false` ✅.
+    5. `HtVdAasjOgU` (18+ embed, Witcher 3): Fast → **сработал полный путь `stage=Full`** с QuickJS (`88 678 мс`), найден `360p · H.264 · file` (`itag 18`, `muxed=1`), кэш `0 мс` ✅.
+    6. `sJL6WA-aGkQ` (недоступное в регионе): Fast → Full, `ok=false`, `kind=GeoBlocked`, `l10n_key=error_geo_blocked`, `update_suggested=false` ✅.
+    7. `aaaaaaaaaaa` (недоступное видео): на первом прогоне выявлен баг в `classify_stderr` — yt-dlp печатает `"This video is unavailable"` (со словом `is`), из-за чего ошибка падала в `Other` (`update_suggested=true`). Добавлена проверка `"video is unavailable"` + юнит-тест в `crates/yt-core/src/extract/runner.rs`; на повторном прогоне в ВМ: `kind=Unavailable`, `l10n_key=error_video_unavailable`, `update_suggested=false` ✅.
+  - Обновление и откат движка в ВМ:
+    - `--update-engine --force` с актуальным `VERSION.txt=2026.12.14.235905`: `ok=true outcome=UpToDate("2026.12.14.235905") ms=225 source=Bundled` ✅.
+    - Подмена `tools\yt-dlp\VERSION.txt` на `2026.01.01.000000` → `--update-engine --force`: `ok=true outcome=Updated { from: "2026.01.01.000000", to: "2026.12.14.235905" } ms=4824 source=Updated` (SHA-256 из `SHA2-256SUMS` проверен, app-local UCRT `ucrtbase.dll` скопирован в новую папку версии, `self_test_version` пройден); повторный `--update-engine --force` → `UpToDate("2026.12.14.235905") ms=186`; `--extract YE7VzlLtp-4` обновлённым движком → `ok=true stage=Fast elapsed_ms=4884` ✅.
+    - 3 сбоя подряд → автооткат: после порчи обновлённого `%LOCALAPPDATA%\Yutate\engine\yt-dlp\2026.12.14.235905\yt-dlp_x86.exe` три запуска `--extract YE7VzlLtp-4` дали `kind=EngineBroken update_suggested=true` (`rolled_back=false`, `rolled_back=false`, на 3-м `rolled_back=true engine_rollback version=2026.01.01.000000 source=Bundled`), `state.json` сбросился (`current=""`, `failures=0`), следующий `--extract YE7VzlLtp-4` прошёл `ok=true stage=Fast elapsed_ms=4466` на комплектном движке ✅.
+- **Попутная находка в 1.A1 (исправлено минимально):**
+  - В `yt_core::extract::formats::PlayableStreams::best_audio` при `Stage::Full` выбирался 6-канальный `itag 258` (388 кбит/с) вместо стерео `itag 140` (128 кбит/с) из-за `tbr.min(160.0)`. Добавлен разбор `audio_channels` и приоритет стерео (`audio_channels <= 2`) как в прототипе 0.5; в ВМ `Stage::Full` теперь выбирает `itag 140`.
+
 ### 1.A2. Плеер как компонент
-Статус: ready (можно параллельно с A1, на фикстурах JSON из Фазы 0)
-Поток: А. Ветка `t/1.a2-player` от `t/1.a1-extractor`.
+Статус: review
+Поток: А. Ветка `t/1.a2-player` от `main`.
 Зачем: из прототипов 0.4/0.5 сделать переиспользуемый плеер без собственного окна (D-004).
 Сделать:
 - `media::Player` (имя на выбор): создаётся на общем D3D11-устройстве оболочки; `open(&PlayableStreams, QualityChoice)`; DASH через MSE по умолчанию, при ошибке MSE — прогрессивный itag 18; смена качества без перезапуска страницы (с сохранением позиции); play/pause/seek/seek_relative/volume; события: состояние, позиция, длительность, буфер, ошибка (человеческим текстом); `swapchain_handle()` для `VideoSurfaceHost`.
@@ -70,6 +91,54 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Освобождение ресурсов при уходе со страницы; повторное открытие другого видео без утечек (10 открытий подряд — память не растёт больше чем на 10 МиБ).
 Не делать: элементы управления (это A3).
 Приёмка: флаг `--play <id>` (временное окно на базе старого `player_window` допустимо) играет 720p и 360p в ВМ; 10 открытий подряд без роста памяти; переключение качества с сохранением позиции.
+
+**Handoff (1.A2, поток А, ветка `t/1.a2-player`, 2026-12-16):**
+- **Что сделано:**
+  - `crates/media/src/dash_net.rs` (0 `unsafe`): сетевой загрузчик DASH-сегментов перенесён из `app` в `media` — `reqwest` + `rustls` (общий клиент оболочки), передача `http_headers` из `yt-dlp`, `Range`-запросы с повторами и мгновенным возвратом `FetchError::Forbidden` при HTTP 403, разбор `ftyp`/`moov`/`sidx` (и запасные 512 КиБ-чанки при `NoSidx`), потолок буфера вперёд `≤ 60 с`, очистка старых диапазонов позади (`Remove`, порог 25 с → оставить 15 с) и после перемотки, очистка URL от query/подписей перед логом (`sanitize_url_for_log`).
+  - `crates/media/src/player.rs`: переиспользуемый компонент `media::Player` без собственного окна на общем `ID3D11Device` + общем `IMFDXGIDeviceManager` оболочки:
+    - `Player::new(d3d_device, tokio_handle, http, on_wakeup)` — автоопределение `CodecCaps` через `IsTypeSupported` (H.264 всегда первый, D-008);
+    - `open(&PlayableStreams, QualityChoice)` (`Auto { max_height }`, `Option(QualityOption)`, `ProgressiveFallback`) — DASH через MSE по умолчанию, автоматический откат на прогрессивный `itag 18` при синхронной или асинхронной ошибке MSE (если `muxed` отсутствует в кэше `visionos` — выставляется `PlayerError::needs_progressive_reextract`, чтобы вызывающий мог запустить `Extractor::extract_full`);
+    - `set_quality(QualityChoice)` — переключение качества с сохранением позиции (`pending_seek`, загрузка DASH-сегментов напрямую с нужной позиции), состояния паузы, громкости и размера видеообласти;
+    - `play()`, `pause()`, `toggle_play_pause()`, `seek()`, `seek_relative()`, `set_volume()`, `set_muted()`, `set_video_size()`, `swapchain_handle()` (кэшируемый `HANDLE` с RAII-закрытием через `CloseHandle`), `reset_device()` (для `Page::on_device_lost`), `close()` / `Drop`;
+    - `poll() -> Vec<PlayerEvent>` — неблокирующая обработка событий на UI-потоке (`StateChanged`, `PositionChanged`, `DurationChanged`, `BufferChanged`, `SwapchainChanged`, `QualityChanged`, `FirstFrameReady`, `Seeked`, `Ended`, `Error(PlayerError)` с `l10n_key()` для RU/EN/UK).
+  - `crates/media/src/mse.rs` и `crates/media/src/lib.rs`:
+    - разрыв цикла COM-ссылок `MediaEngine -> MseExtensionBridge -> MSE` через `BridgeMseSlot` (`Send + Sync`), явные `Pause` → `Abort` + `RemoveSourceBuffer` → `IMFShutdown::Shutdown` (если реализован) → `IMFMediaEngine::Shutdown`, счётчик живых COM-коллбэков `live_mse_com_counts()`;
+    - `flush_d3d11_device`: `ID3D11DeviceContext::ClearState` + `Flush` и `IDXGIDevice3::Trim` (Windows 8.1+) при закрытии сессии;
+    - управление громкостью/mute/auto_play и `buffered_ranges()` на `MediaEnginePlayer` (Windows 8+);
+    - устранена утечка системных хэндлов `GetVideoSwapchainHandle()` (каждый вызов выдавал новый `HANDLE` ядра; теперь хэндл кэшируется в `Player` и закрывается через `CloseHandle`).
+  - `crates/metro-ui/src/l10n.rs` и `crates/metro-ui/src/player_window.rs`:
+    - добавлены ключи `player_error_*` в `Strings::error_text` и локализованный суффикс `quality_progressive_suffix` (RU/EN/UK);
+    - добавлены `PlayerHost::clear_video_surface()`, клавиша `Q` (`PlayerKey::Quality`) и асинхронный `PlayerHost::request_close()` через `PostMessageW(WM_CLOSE)` (исправлена реентрантная паника `RefCell already mutably borrowed` при вызове из `on_tick`).
+  - `crates/app/src/player_component.rs` + `crates/app/src/main.rs`: флаг `--play <id>` (плюс `--play-quality`, `--switch-quality-after-ms`, `--force-mse-fallback`, `--reopen-cycles`, `--ytdlp`, `--qjs`) для ручной и автоматической проверки `media::Player`.
+- **Зависимости и системные DLL (правила 5 и 11):**
+  - **0 новых внешних крейтов** в `Cargo.lock` (`crates/media` подключил уже имеющиеся в workspace `yt-core`, `reqwest`, `tokio` и фичу `Win32_Graphics_Dxgi` у `windows` для `IDXGIDevice3::Trim`, Windows 8.1+).
+  - **0 новых системных DLL:** `cargo xtask deps-check` (debug и release) **13/13 PASS** (`advapi32`, `bcrypt`, `d2d1`, `d3d11`, `dcomp`, `dwrite`, `kernel32`, `mfplat`, `ntdll`, `ole32`, `oleaut32`, `user32`, `ws2_32`); белый список `xtask/allowed-dlls.txt` не менялся.
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **4 349 952 Б (~4,15 МиБ)** (бюджет ≤ 15 МиБ).
+- **Оценка памяти новых структур (правило 4):**
+  - `DashTrackIndex` + `init_bytes`: ≤ `2 МиБ` на дорожку (`MAX_INIT_SIDX_BYTES`), фактически 1–40 КиБ.
+  - В полёте одновременно не более 1 сегмента на дорожку (`MAX_SEGMENT_BYTES = 8 МиБ`, фактически 0,5–2 МиБ).
+  - Буфер MSE ограничен `MAX_BUFFER_AHEAD_SECS = 60 с` + автоматическая очистка позади (`Remove`, > 25 с → оставить 15 с).
+  - Кэш `PlayableStreams` внутри `Player`: ~10–30 КиБ.
+  - Итого в ВМ (Windows 8.1 x86): простой 17,5–18,8 МиБ, 360p DASH/progressive 51–59 МиБ, 720p DASH 85–97 МиБ (пик 97,4 МиБ при бюджете ≤ 250 МиБ ✅).
+- **Как проверено (команды и цифры):**
+  - `cargo xtask check`: PASS (`fmt`, `clippy --workspace --all-targets -- -D warnings`, **111/111 юнит-тестов** включая 13 в `media`, сборка `i686-win7-windows-msvc` + `deps-check` 13/13).
+  - **Стенд C (ноутбук, `i686-win7` release, `--max-feature-level=9_3`):**
+    - `--play YE7VzlLtp-4 --switch-quality-after-ms 7000:360p`: 720p (`1280x720`, first frame 798 мс) → 360p (`640x360`, переключение за 339 мс, `before_pos=7.50 → after_pos=7.50`, `drift=+0.00 с`, 0 пропущенных кадров) ✅.
+    - `--play YE7VzlLtp-4 --force-mse-fallback`: откат на прогрессивный `itag 18` (`640x360`, `mode=Progressive`, `fell_back=true`, first frame 464 мс, 568 кадров, 0 пропущенных, WS 101,96 МиБ) ✅.
+    - `--play YE7VzlLtp-4,C0DPdy98e4c --reopen-cycles 10`: 10/10 циклов, `ws_first=100.15 → ws_last=108.84` (`ws_delta=+8.69 МиБ ≤ 10 МиБ` ✅), `commit_delta=+7.04 МиБ`, после `close()` WS 83,59 МиБ, `live_com=0/0/0/0`.
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry Enterprise x86, AMD-V, `--max-feature-level=9_3`):**
+    - `player_caps video=[H264] opus_audio=false` (точное соответствие 8.1).
+    - **720p → 360p с сохранением позиции (`a2-switch-final.log`, скриншоты `a2-switch-final-1.png` и `a2-switch-final-2.png`):** `YE7VzlLtp-4` извлечён за 2 449 мс (`Fast`), 720p `1280x720` first frame **646 мс**, буфер `V 57s / A 53s` (≤ 60 с), WS **94,6–95,4 МиБ**; переключение на `360p · H.264` (`640x360`) за **181 мс**, `before_pos=9.20 → after_pos=9.21` (**`drift=+0.01 с`**), состояние `Playing` без ложной `Buffering`, WS снизился до **57,6–58,0 МиБ**, `had_error=false` ✅.
+    - **Автооткат MSE → `itag 18` (`a2-fallback-itag18.log`, скриншот `a2-fallback-itag18-1.png`):** `YE7VzlLtp-4` (`Stage::Full`, 21,16 с, аудио `itag 140`), принудительный сбой MSE → автооткат `mode=Progressive fell_back=true` (`360p · H.264 · запасной`, `itag 18`, `640x360`), first frame **736 мс**, 794 кадра, 1 пропущен (**0,13%**), 24 к/с, WS **54,6–59,2 МиБ**, commit **34,6 МиБ** ✅.
+    - **10 открытий подряд без утечек (`a2-reopen10-full.log`, чередование `YE7VzlLtp-4` 720p и `C0DPdy98e4c` 360p):**
+      - простой до цикла 1: WS `18,76 МиБ`, commit `3,64 МиБ`;
+      - нечётные (720p `1280x720`): цикл 1 `90,15` → цикл 3 `92,79` → цикл 5 `88,89` → цикл 7 `93,99` → цикл 9 `93,24 МиБ` (рост **+3,09 МиБ** ≤ 10 МиБ ✅);
+      - чётные (360p `480x360`): цикл 2 `52,10` → цикл 4 `51,57` → цикл 6 `51,17` → цикл 8 `51,45` → цикл 10 `50,71 МиБ` (**-1,39 МиБ** ✅);
+      - после `player.close()` (+1 с): WS **`24,43 МиБ`**, commit **`9,65 МиБ`**, пик `94,35 МиБ`, `live_com=0/0/0/0`, `pass_10mib=true` ✅.
+- **Что не сделано / заметки для 1.A3:**
+  - Элементы управления поверх видео — задача 1.A3 (по контракту `VideoSurfaceHost` из `docs/ARCHITECTURE.md`).
+  - Внимание для 1.A3: на одном из прогонов на хосте `visionos` вернул HTTP 403 на сегменте `#10` (YouTube периодически отдаёт 403 на `visionos` без cookies); `media::Player` отдаёт `PlayerErrorKind::Forbidden` (`needs_reextract() == true`), поэтому страница видео в 1.A3 должна по `err.needs_reextract()` вызывать `services::invalidate_streams` и переизвлекать (или `extract_full` при отсутствии `itag 18`).
+- **Bundle для оркестратора:** `target\a2.bundle` (`git bundle create target\a2.bundle origin/main..t/1.a2-player`).
 
 ### 1.A3. Страница видео и элементы управления
 Статус: ready (после слияния B1 в main и A2)

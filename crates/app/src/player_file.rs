@@ -431,6 +431,7 @@ impl PlayerCallbacks for FilePlayerController {
                 Ok(target) => self.logger.log(&format!("key=Right seek_to={target:.2}")),
                 Err(e) => self.logger.log(&format!("seek_right_error={e}")),
             },
+            PlayerKey::Quality => {}
         }
         self.update_hud(host, false);
     }

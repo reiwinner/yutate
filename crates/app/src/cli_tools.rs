@@ -120,6 +120,7 @@ pub fn default_extractor_config(ytdlp: Option<String>, qjs: Option<String>) -> E
 }
 
 fn run_extract(video_id: &str, ytdlp: Option<String>, qjs: Option<String>) -> i32 {
+    let custom_ytdlp = ytdlp.is_some();
     let cfg = default_extractor_config(ytdlp, qjs);
     println!(
         "extract_config ytdlp={} qjs={} work={}",
@@ -131,6 +132,9 @@ fn run_extract(video_id: &str, ytdlp: Option<String>, qjs: Option<String>) -> i3
     let ex = Extractor::new(cfg, caps.clone());
     match ex.extract(video_id) {
         Ok(r) => {
+            if !custom_ytdlp {
+                let _ = engine_layout().report_extraction(true);
+            }
             let s = &r.streams;
             println!(
                 "extract ok=true id={} stage={:?} elapsed_ms={} title=\"{}\" channel=\"{}\" duration_s={:.0} video={} audio={} muxed={} expires_at={:?}",
@@ -168,13 +172,28 @@ fn run_extract(video_id: &str, ytdlp: Option<String>, qjs: Option<String>) -> i3
             0
         }
         Err(e) => {
+            let rolled_back = if !custom_ytdlp && e.suggests_engine_update() {
+                engine_layout().report_extraction(false)
+            } else {
+                false
+            };
             println!(
-                "extract ok=false kind={:?} l10n_key={} update_suggested={} detail=\"{}\"",
+                "extract ok=false kind={:?} l10n_key={} update_suggested={} rolled_back={} detail=\"{}\"",
                 e.kind,
                 e.l10n_key(),
                 e.suggests_engine_update(),
+                rolled_back,
                 e.detail
             );
+            if rolled_back {
+                let active = engine_layout().active();
+                println!(
+                    "engine_rollback version={} source={:?} exe={}",
+                    active.version,
+                    active.source,
+                    active.exe.display()
+                );
+            }
             1
         }
     }

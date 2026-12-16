@@ -93,6 +93,8 @@ pub struct StreamFormat {
     pub http_headers: Vec<(String, String)>,
     /// Дорожка с «уменьшенным динамическим диапазоном» — не выбираем по умолчанию.
     pub drc: bool,
+    /// Число аудиоканалов (для предпочтения стерео AAC 140 вместо 5.1 itag 258 на 8.1).
+    pub audio_channels: Option<u32>,
     pub language: Option<String>,
 }
 
@@ -204,6 +206,8 @@ struct RawFormat {
     #[serde(default)]
     http_headers: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
+    audio_channels: Option<u32>,
+    #[serde(default)]
     language: Option<String>,
     #[serde(default)]
     has_drm: Option<bool>,
@@ -262,6 +266,7 @@ pub fn parse_ytdlp_json(json: &str) -> Result<PlayableStreams, String> {
                 .http_headers
                 .map(|h| h.into_iter().collect())
                 .unwrap_or_default(),
+            audio_channels: f.audio_channels,
             language: f.language,
             url,
         };
@@ -292,6 +297,7 @@ impl PlayableStreams {
                 let key = |f: &StreamFormat| {
                     (
                         !f.drc,
+                        f.audio_channels.unwrap_or(2) <= 2,
                         f.codec == Codec::Aac,
                         // 140 (128k) лучше 139 (48k); слишком жирное не нужно
                         (f.tbr.min(160.0) * 10.0) as i64,

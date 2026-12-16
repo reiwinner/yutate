@@ -20,6 +20,8 @@ pub struct VmRunOptions {
     pub bench_scroll: bool,
     pub shell_selftest: bool,
     pub legacy_hub: bool,
+    pub cli: Option<String>,
+    pub tools: Option<PathBuf>,
     pub no_restore: bool,
     pub gui: bool,
     pub snapshot: String,
@@ -35,6 +37,8 @@ impl Default for VmRunOptions {
             bench_scroll: false,
             shell_selftest: false,
             legacy_hub: false,
+            cli: None,
+            tools: None,
             no_restore: false,
             gui: false,
             snapshot: DEFAULT_SNAPSHOT.to_string(),
@@ -258,6 +262,123 @@ fn read_png_dimensions(path: &Path) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
+fn copy_tools_to_vm(
+    vbox: &Path,
+    cfg: &VmConfig,
+    tools_dir: &Path,
+    out_dir: &Path,
+) -> Result<(), String> {
+    if !tools_dir.is_dir() {
+        return Err(format!(
+            "--tools directory does not exist: {}",
+            tools_dir.display()
+        ));
+    }
+    let abs_tools = fs::canonicalize(tools_dir)
+        .map_err(|e| format!("failed to canonicalize {}: {e}", tools_dir.display()))?;
+    // Убираем префикс `\\?\` для PowerShell/.NET `ZipFile::CreateFromDirectory`.
+    let tools_str = abs_tools
+        .to_str()
+        .ok_or("non-UTF-8 --tools path")?
+        .trim_start_matches(r"\\?\");
+
+    let host_zip = out_dir.join("vm-tools-stage.zip");
+    let _ = fs::remove_file(&host_zip);
+    let host_zip_str = host_zip.to_str().ok_or("non-UTF-8 tools stage zip path")?;
+
+    println!("vm-run: staging tools archive from {tools_str}...");
+    let ps_pack = format!(
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+         [System.IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}', [System.IO.Compression.CompressionLevel]::NoCompression, $false)",
+        tools_str.replace('\'', "''"),
+        host_zip_str.replace('\'', "''"),
+    );
+    let pack_out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps_pack])
+        .output()
+        .map_err(|e| format!("failed to run powershell zip pack: {e}"))?;
+    if !pack_out.status.success() {
+        return Err(format!(
+            "powershell zip pack failed: {}",
+            String::from_utf8_lossy(&pack_out.stderr).trim()
+        ));
+    }
+
+    let guest_zip = format!(r"C:\Users\{}\tools.zip", cfg.user);
+    let guest_tools = format!(r"C:\Users\{}\tools", cfg.user);
+
+    println!("vm-run: copying tools.zip -> {guest_zip}");
+    run_vbox(
+        vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "copyto",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            host_zip_str,
+            &guest_zip,
+        ],
+        "guestcontrol copyto tools.zip",
+    )?;
+
+    println!("vm-run: extracting tools.zip -> {guest_tools}");
+    let host_unpack_ps1 = out_dir.join("unpack-tools.ps1");
+    let unpack_ps1 = format!(
+        "$ErrorActionPreference = 'Stop'\r\n\
+         Add-Type -AssemblyName System.IO.Compression.FileSystem\r\n\
+         if (Test-Path '{guest_tools}') {{ Remove-Item -Recurse -Force '{guest_tools}' }}\r\n\
+         [System.IO.Compression.ZipFile]::ExtractToDirectory('{guest_zip}', '{guest_tools}')\r\n\
+         Remove-Item -Force '{guest_zip}'\r\n"
+    );
+    fs::write(&host_unpack_ps1, unpack_ps1)
+        .map_err(|e| format!("failed to write {}: {e}", host_unpack_ps1.display()))?;
+    let guest_unpack_ps1 = format!(r"C:\Users\{}\unpack-tools.ps1", cfg.user);
+    let host_unpack_str = host_unpack_ps1
+        .to_str()
+        .ok_or("non-UTF-8 unpack-tools.ps1 path")?;
+    run_vbox(
+        vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "copyto",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            host_unpack_str,
+            &guest_unpack_ps1,
+        ],
+        "guestcontrol copyto unpack-tools.ps1",
+    )?;
+    run_vbox(
+        vbox,
+        &[
+            "guestcontrol",
+            &cfg.name,
+            "run",
+            "--username",
+            &cfg.user,
+            "--password",
+            &cfg.password,
+            "--exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "--",
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &guest_unpack_ps1,
+        ],
+        "extract tools.zip in VM",
+    )?;
+    Ok(())
+}
+
 pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), String> {
     let cfg = load_vm_config(&root.join("vm.local.toml"))?;
     let vbox = find_vboxmanage()?;
@@ -266,7 +387,11 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("failed to create {}: {e}", out_dir.display()))?;
 
-    let suffix = if opts.probe_net {
+    let headless_cli = opts.probe_net || opts.cli.is_some();
+
+    let suffix = if opts.cli.is_some() {
+        "cli"
+    } else if opts.probe_net {
         "probe-net"
     } else if opts.shell_selftest {
         if opts.warp {
@@ -328,7 +453,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
 
     println!("vm-run: waiting for Guest Additions in '{}'...", cfg.name);
     wait_for_guest_ready(&vbox, &cfg, Duration::from_secs(120))?;
-    if !opts.probe_net {
+    if !headless_cli {
         ensure_desktop_logged_in(&vbox, &cfg)?;
     }
 
@@ -361,6 +486,76 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         "guestcontrol copyto",
     )?;
 
+    if let Some(tools_dir) = opts.tools.as_deref() {
+        copy_tools_to_vm(&vbox, &cfg, tools_dir, &out_dir)?;
+    }
+
+    if let Some(cli_args) = opts.cli.as_deref() {
+        let host_cli_cmd = out_dir.join("run-cli.cmd");
+        let cli_script = format!(
+            "@echo off\r\n\"{guest_exe}\" {cli_args} > \"{guest_log}\" 2>&1\r\nexit /b %ERRORLEVEL%\r\n"
+        );
+        fs::write(&host_cli_cmd, cli_script)
+            .map_err(|e| format!("failed to write {}: {e}", host_cli_cmd.display()))?;
+        let guest_cli_cmd = format!(r"C:\Users\{}\run-cli.cmd", cfg.user);
+        let host_cli_str = host_cli_cmd
+            .to_str()
+            .ok_or("non-UTF-8 path to run-cli.cmd")?;
+        run_vbox(
+            &vbox,
+            &[
+                "guestcontrol",
+                &cfg.name,
+                "copyto",
+                "--username",
+                &cfg.user,
+                "--password",
+                &cfg.password,
+                host_cli_str,
+                &guest_cli_cmd,
+            ],
+            "guestcontrol copyto run-cli.cmd",
+        )?;
+
+        println!("vm-run: running headless CLI in VM: yutate.exe {cli_args}");
+        let cli_run_res = guest_cmd(&vbox, &cfg, &guest_cli_cmd, "guestcontrol run --cli");
+
+        let host_log_path = out_dir.join(format!("yutate-{suffix}.log"));
+        let _ = fs::remove_file(&host_log_path);
+        let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
+        let copy_res = run_vbox(
+            &vbox,
+            &[
+                "guestcontrol",
+                &cfg.name,
+                "copyfrom",
+                "--username",
+                &cfg.user,
+                "--password",
+                &cfg.password,
+                &guest_log,
+                host_log_str,
+            ],
+            "guestcontrol copyfrom cli log",
+        );
+
+        if copy_res.is_ok() {
+            if let Ok(log_text) = fs::read_to_string(&host_log_path) {
+                println!("--- VM CLI log ({}) ---", host_log_path.display());
+                print!("{log_text}");
+                if !log_text.ends_with('\n') {
+                    println!();
+                }
+                println!("--- end VM CLI log ---");
+            }
+        }
+        cli_run_res?;
+        if copy_res.is_err() {
+            return Err("failed to fetch yutate-cli.log from VM".to_string());
+        }
+        return Ok(());
+    }
+
     if opts.probe_net {
         println!("vm-run: running headless yutate.exe --probe-net in VM...");
         let probe_run_res = run_vbox(
@@ -385,6 +580,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         );
 
         let host_log_path = out_dir.join(format!("yutate-{suffix}.log"));
+        let _ = fs::remove_file(&host_log_path);
         let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
         let copy_res = run_vbox(
             &vbox,
