@@ -20,6 +20,13 @@ const RELEASES_API: &str =
     "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest";
 const DOWNLOAD_BASE: &str = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download";
 const ASSET: &str = "yt-dlp_win_x86.zip";
+/// Имя exe в распакованной сборке `yt-dlp_win_x86.zip` — `yt-dlp_x86.exe`; `yt-dlp.exe` — на всякий случай.
+pub const EXE_NAMES: [&str; 2] = ["yt-dlp_x86.exe", "yt-dlp.exe"];
+
+/// Путь к exe yt-dlp в папке версии, если он там есть.
+pub fn find_exe(dir: &Path) -> Option<PathBuf> {
+    EXE_NAMES.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
 const MAX_ZIP_BYTES: usize = 64 * 1024 * 1024;
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// После стольких подряд неудачных извлечений новой версией — откат.
@@ -131,8 +138,7 @@ impl EngineLayout {
     pub fn active(&self) -> ActiveEngine {
         let st = self.load_state();
         if !st.current.is_empty() {
-            let exe = self.version_dir(&st.current).join("yt-dlp.exe");
-            if exe.exists() {
+            if let Some(exe) = find_exe(&self.version_dir(&st.current)) {
                 return ActiveEngine {
                     exe,
                     version: st.current,
@@ -141,7 +147,7 @@ impl EngineLayout {
             }
         }
         ActiveEngine {
-            exe: self.bundled_dir.join("yt-dlp.exe"),
+            exe: find_exe(&self.bundled_dir).unwrap_or_else(|| self.bundled_dir.join(EXE_NAMES[0])),
             version: self.bundled_version(),
             source: EngineSource::Bundled,
         }
@@ -180,7 +186,7 @@ impl EngineLayout {
 
     fn rollback_state(&self, st: &mut EngineState) -> Result<(), String> {
         let prev_ok = !st.previous.is_empty()
-            && self.version_dir(&st.previous).join("yt-dlp.exe").exists()
+            && find_exe(&self.version_dir(&st.previous)).is_some()
             && st.previous != st.current;
         st.current = if prev_ok {
             std::mem::take(&mut st.previous)
@@ -259,9 +265,12 @@ impl EngineLayout {
         let _ = fs::remove_dir_all(&partial);
         unzip(zip_bytes, &partial)?;
         // В архиве yt-dlp.exe может лежать в подпапке — поднимаем корень.
-        let root = find_dir_with(&partial, "yt-dlp.exe").ok_or("в архиве нет yt-dlp.exe")?;
+        let root = EXE_NAMES
+            .iter()
+            .find_map(|n| find_dir_with(&partial, n))
+            .ok_or("в архиве нет yt-dlp_x86.exe")?;
         self.copy_ucrt(&root)?;
-        let exe = root.join("yt-dlp.exe");
+        let exe = find_exe(&root).ok_or("в архиве нет yt-dlp_x86.exe")?;
         if let Err(e) = self_test(&exe) {
             let _ = fs::remove_dir_all(&partial);
             return Err(format!("самотест новой версии не прошёл: {e}"));
@@ -454,7 +463,8 @@ mod tests {
             let opts = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
             let prefix = if nested { "yt-dlp_win_x86/" } else { "" };
-            w.start_file(format!("{prefix}yt-dlp.exe"), opts).unwrap();
+            w.start_file(format!("{prefix}yt-dlp_x86.exe"), opts)
+                .unwrap();
             w.write_all(b"fake exe").unwrap();
             w.start_file(format!("{prefix}_internal/python314.dll"), opts)
                 .unwrap();
@@ -486,7 +496,7 @@ mod tests {
         let root = tmp("flow");
         let bundled = root.join("tools/yt-dlp");
         fs::create_dir_all(&bundled).unwrap();
-        fs::write(bundled.join("yt-dlp.exe"), b"bundled").unwrap();
+        fs::write(bundled.join("yt-dlp_x86.exe"), b"bundled").unwrap();
         fs::write(bundled.join("VERSION.txt"), "2026.12.14.1").unwrap();
         fs::write(bundled.join("ucrtbase.dll"), b"ucrt").unwrap();
         fs::write(bundled.join("api-ms-win-crt-runtime-l1-1-0.dll"), b"apiset").unwrap();

@@ -21,7 +21,7 @@ const MAX_STDERR_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ExtractorConfig {
-    /// `…\tools\yt-dlp\yt-dlp.exe` (распакованная сборка `yt-dlp_win_x86.zip`).
+    /// `…\tools\yt-dlp\yt-dlp_x86.exe` (распакованная сборка `yt-dlp_win_x86.zip`).
     pub ytdlp_exe: PathBuf,
     /// `…\tools\qjs.exe`.
     pub qjs_exe: PathBuf,
