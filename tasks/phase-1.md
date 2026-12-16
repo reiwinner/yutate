@@ -111,7 +111,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
   - `crates/app`: стартовая главная-заглушка `HomeStubPage` (поиск + 200 плиток с реальными миниатюрами и подгрузкой у края), вторая страница `DemoDetailPage` (`VerticalList` + `ProgressRing` + кнопка «Назад») и `DemoErrorPage` (`StatusView`); сохранены все флаги Фазы 0 (`--hello`, `--legacy-hub`, `--play-url`, `--play-dash-json`, `--probe-*`), добавлен `--shell-selftest`.
   - `docs/ARCHITECTURE.md`: краткое описание контракта `Page` / `PageContext` / `VideoSurfaceHost` для потоков А и Б.
 - **Зависимости и системные DLL:**
-  - **0 новых внешних крейтов** (`Cargo.lock` не изменён; в `metro-ui` подключены только уже имеющиеся в workspace `tokio`, `reqwest`, `rustls`, `webpki-roots` и `platform`).
+  - **0 новых внешних крейтов** (в `Cargo.lock` обновлены только внутренние связи workspace: `metro-ui` подключил уже имеющиеся `platform`, `tokio`, `reqwest`, `rustls`, `webpki-roots`, а `platform` — `windows-core`).
   - **0 новых статических системных DLL:** `deps-check` (debug и release) **13/13 PASS** (`advapi32`, `bcrypt`, `d2d1`, `d3d11`, `dcomp`, `dwrite`, `kernel32`, `mfplat`, `ntdll`, `ole32`, `oleaut32`, `user32`, `ws2_32`). Дополнительные системные DLL (`shcore.dll`, `dbghelp.dll`, `shell32.dll`, `imm32.dll`) подгружаются только динамически через `LoadLibraryW`/`GetProcAddress` с запасным путём; белый список `xtask/allowed-dlls.txt` не изменялся.
   - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **3 741 696 Б (~3,57 МиБ)** (бюджет ≤ 15 МиБ).
 - **Оценка памяти новых структур (правило 4):**
