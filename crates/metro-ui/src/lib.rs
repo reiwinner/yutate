@@ -1,6 +1,16 @@
 //! Лёгкое окно Win32 с отрисовкой Direct3D 11 + Direct2D + DirectWrite + DirectComposition.
 //! Все используемые Win32/COM API имеют минимальную целевую ОС не выше Windows 8.1.
 
+pub mod hub;
+pub mod scroll;
+pub mod wic;
+
+pub use hub::{
+    run_hub_window, HubDecodedTile, HubOverlayLabels, HubRunMetrics, HubSectionSpec, HubTileSpec,
+    HubWindowConfig, MemorySnapshot, UiWakeHandle, TILE_THUMB_HEIGHT, TILE_THUMB_WIDTH,
+};
+pub use wic::{DecodedBitmap, WicDecoder};
+
 use std::cell::RefCell;
 
 use windows::core::{w, Interface, PCWSTR};
@@ -374,7 +384,7 @@ impl Renderer {
     }
 }
 
-fn attach_swap_chain_target(
+pub(crate) fn attach_swap_chain_target(
     d2d_context: &ID2D1DeviceContext,
     swap_chain: &IDXGISwapChain1,
 ) -> Result<(), String> {
@@ -402,7 +412,7 @@ fn attach_swap_chain_target(
     Ok(())
 }
 
-fn create_d3d11_device(
+pub(crate) fn create_d3d11_device(
     force_warp: bool,
     max_feature_level_9_3: bool,
 ) -> Result<(ID3D11Device, D3D_DRIVER_TYPE, D3D_FEATURE_LEVEL), String> {
@@ -457,7 +467,7 @@ fn create_d3d11_device(
     Err(format!("D3D11CreateDevice failed: {last_err}"))
 }
 
-fn driver_type_name(driver: D3D_DRIVER_TYPE) -> &'static str {
+pub(crate) fn driver_type_name(driver: D3D_DRIVER_TYPE) -> &'static str {
     if driver == D3D_DRIVER_TYPE_WARP {
         "WARP"
     } else if driver == D3D_DRIVER_TYPE_HARDWARE {
@@ -467,7 +477,7 @@ fn driver_type_name(driver: D3D_DRIVER_TYPE) -> &'static str {
     }
 }
 
-fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
+pub(crate) fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
     match level {
         D3D_FEATURE_LEVEL_11_1 => "11_1",
         D3D_FEATURE_LEVEL_11_0 => "11_0",

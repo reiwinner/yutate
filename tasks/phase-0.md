@@ -225,8 +225,9 @@ Handoff:
 Ревью:
 
 ### 0.8. UI-набросок: хаб и прокрутка
-Статус: ready (после 0.1, 0.2)
+Статус: review
 Зачем: проверить, что свой UI на Direct2D будет плавным на слабом железе (D-003).
+Контекст: PLAN.md §3 п.3, §4.4, §7; DECISIONS D-003, D-009; docs/DESIGN.md; docs/TESTING.md.
 Сделать:
 - Хаб из 3 секций по 20 плиток с настоящими миниатюрами (JPEG → WIC в фоне → D2D-битмап).
 - Инерционная прокрутка: колесо, перетаскивание мышью, WM_POINTER.
@@ -236,6 +237,45 @@ Handoff:
 - ≥ 50 кадров/с на стенде B с `--max-feature-level=9_3`;
 - память ≤ 120 МБ.
 Handoff:
+- **Что сделано:**
+  - В `crates/metro-ui` реализованы:
+    - `src/wic.rs`: фоновый декодер JPEG через COM WIC (`CoCreateInstance(&CLSID_WICImagingFactory)` из `ole32.dll`, без статического импорта `windowscodecs.dll`) с масштабированием до `280×158` `32bppPBGRA` (≪ 4096 лимита D3D 9_3) и юнит-тестами;
+    - `src/scroll.rs`: физика горизонтальной инерционной прокрутки (колесо мыши, 1:1 перетаскивание с EMA-скоростью, «резинка» на краях, без `unsafe`, с юнит-тестами);
+    - `src/hub.rs`: горизонтальный хаб Windows 8.1 Modern UI (3 секции × 20 плиток = 60 реальных видео) на дереве визуалов DirectComposition (`IDCompositionSurface` `2980×462` для каждой секции + частичное обновление плиток `BeginDraw(Some(&tile_rect))` + сдвиг через `SetOffsetX2` + «липкие» заголовки секций + оверлей FPS/ОЗУ + индикатор прокрутки + ввод колесом, мышью, `WM_POINTER` и клавиатурой + режим `--bench-scroll`). Весь `unsafe` изолирован в `metro-ui` с комментариями `// SAFETY:`.
+  - В `crates/app` реализованы:
+    - `src/hub_demo.rs` (без `unsafe`): 60 уникальных реальных видео (из 4 живых каналов), фоновый загрузчик `mqdefault.jpg` (`tokio` 2 потока, `reqwest` + `rustls`/`ring` + `webpki-roots`, 6 параллельных загрузок) → `sync_channel(16)` → 2 MTA-потока WIC → `sync_channel(12)` + `PostMessageW(WM_APP_TILE_READY)` в UI-поток;
+    - `src/l10n.rs`: локализованные строки хаба и оверлея (RU/EN/UK);
+    - `src/main.rs`: хаб стал режимом GUI по умолчанию (добавлены `--bench-scroll` и `--hello` для прежнего экрана 0.1).
+  - В `xtask` (`src/vm_run.rs`, `src/main.rs`) добавлен флаг `--bench-scroll` для автозамера прокрутки и снятия скриншота в ВМ.
+  - Замеры, сравнение swap-chain vs DirectComposition и диагностика ВМ записаны в `docs/phase0/0.8.md`.
+- **Обоснование зависимостей (AGENTS.md, правило 5):**
+  - Новых сторонних крейтов **не добавлено**.
+  - В `crates/metro-ui/Cargo.toml` включены 3 дополнительные фичи уже используемого `windows 0.58` (`MIT OR Apache-2.0`): `Win32_Graphics_Imaging` (COM WIC, Windows Vista+), `Win32_UI_Input_Pointer` (`WM_POINTER*` / `GetPointerInfo`, Windows 8+, `user32.dll`), `Win32_UI_Input_KeyboardAndMouse` (`SetCapture`/`ReleaseCapture`/VK-коды, `user32.dll`). Все собираются из коробки на `i686-win7-windows-msvc`.
+- **Новые системные DLL (правило 11):**
+  - Новых DLL **нет** — ровно **12 системных DLL Windows 8.1** из белого списка `xtask/allowed-dlls.txt` (`deps-check` зелёный для debug и release). `xtask/allowed-dlls.txt` не менялся.
+- **Оценка памяти новых структур (правило 4):**
+  - 3 поверхности секций `IDCompositionSurface` (`2980 × 462 × 4` × 3 ≈ 15,7 МиБ) + шапка/заголовки/оверлей (~1,2 МиБ);
+  - ограниченные очереди: `RAW_JPEG_QUEUE_CAP = 16` (лимит файла `512 КБ`, типично ~200 КБ) и `UI_DECODED_QUEUE_CAP = 12` (≤ 2,1 МиБ);
+  - HTTP-пул `pool_max_idle_per_host = 6`, `pool_idle_timeout = 30 s`.
+  - Фактическая память процесса с 60/60 миниатюрами: **33,6 МиБ WS** (пик **54,2 МиБ**, Commit **6,28 МиБ**) в ВМ 8.1 x86; **46,2–56,3 МиБ WS** (пик ≤ **69,5 МиБ**) на ноутбуке — везде с большим запасом ниже лимита ≤ 120 МиБ.
+- **Проверки и цифры:**
+  - `cargo xtask check`: **PASS** (`fmt`, `clippy -D warnings`, 15 юнит-тестов, сборка `i686-win7-windows-msvc`, `deps-check`).
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`): release **2 765 312 Б (~2,64 МиБ)** (+195,5 КБ к базе 0.2), debug **9 051 648 Б (~8,63 МиБ)**.
+  - **Стенд C (ноутбук, Windows 10/11, release `i686-win7`, `--bench-scroll`):**
+    - Hardware `11_1`: 60/60 плиток за 676–726 мс, **59,26–60,00 FPS** (`avg_draw_ms = 0,06 мс`, p95 17,4–19,9 мс), WS **47,8–56,3 МиБ** (пик 62,0 МиБ);
+    - Hardware `9_3`: 60/60 плиток за 644–649 мс, **58,17–60,00 FPS** (`avg_draw_ms = 0,06 мс`, p95 17,5–20,9 мс), WS **46,2–48,1 МиБ** (пик 53,9 МиБ);
+    - WARP `9_3`: 60/60 плиток за 713–723 мс, **58,64–60,00 FPS** (`avg_draw_ms = 0,06–0,07 мс`, p95 17,5–20,8 мс), WS **48,5–50,6 МиБ** (пик 69,5 МиБ), Commit 18,5 МиБ.
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry x86, release, с блокировкой `test-myt.lock`, снимок не менялся):**
+    - `--warp --max-feature-level=9_3 --bench-scroll`: 60/60 плиток за 1 469 мс, WS **33,63 МиБ** (пик 54,21 МиБ), Commit **6,28 МиБ**, **`avg_draw_ms = 0,29 мс`**, **`scroll_avg_fps = 9,46 FPS`** (`avg_present_ms = 105,55 мс`, p95 161,01 мс);
+    - default `--max-feature-level=9_3 --bench-scroll`: 60/60 плиток за 1 712 мс, WS **29,58 МиБ** (пик 53,02 МиБ), Commit **7,51 МиБ**, `avg_draw_ms = 0,33 мс`, `scroll_avg_fps = 8,29 FPS` (`avg_present_ms = 120,28 мс`).
+    - Скриншот `target/vm-run/screenshot-bench-warp-9_3.png` (1366×768) проверен визуально: Modern UI хаб, 60/60 реальных миниатюр без разрывов, «липкие» заголовки, оверлей FPS/ОЗУ.
+    - Причина потолка ~9,5 FPS в ВМ диагностирована (подробно в `docs/phase0/0.8.md` §4): в `VBox.log` активен режим Hyper-V NEM (`AMD-V is not available`) + `CpuExecutionCap = 50` + `VBoxSVGA` без 3D — сам `dwm.exe` тратит ~105 мс на программное копирование движущейся области `1350×462` при том, что `yutate.exe` тратит всего `0,29 мс` (и со статичной сценой тот же цикл DirectComposition в той же ВМ даёт 59,70 FPS).
+- **Что не сделано (отложено):**
+  - Замер на стенде B (Dell Latitude E6530 с Windows 8.1 32-bit, `--max-feature-level=9_3` и `--warp`) — **отложено** (E6530 ещё не готов).
+  - Сенсорный ввод `WM_POINTER` реализован и скомпилирован, но вживую на сенсорном экране не прогонялся (автотест через `InjectTouchInput` запланирован в `docs/TESTING.md` на Фазу 1).
+- **Предложения к плану / решениям (для оркестратора):**
+  - Принять **GO по D-003**: архитектура DirectComposition retained surfaces (`IDCompositionSurface` + `SetOffsetX2`) подтвердила расход 0,06–0,29 мс/кадр и 34–56 МиБ ОЗУ.
+  - В `docs/TESTING.md` уточнить, что на стенде A под Hyper-V NEM (`green turtle`) + `CpuExecutionCap = 50` потолок DWM+VBoxSVGA составляет ~9–10 FPS для любого движения по экрану, поэтому критерий `≥ 30 FPS на WARP` проверять на E6530 с `--warp` (или в ВМ при выключенном Hyper-V).
 Ревью:
 
 ### 0.9. Итоги Фазы 0

@@ -17,6 +17,7 @@ pub struct VmRunOptions {
     pub warp: bool,
     pub max_feature_level_9_3: bool,
     pub probe_net: bool,
+    pub bench_scroll: bool,
     pub no_restore: bool,
     pub gui: bool,
     pub snapshot: String,
@@ -29,6 +30,7 @@ impl Default for VmRunOptions {
             warp: false,
             max_feature_level_9_3: true,
             probe_net: false,
+            bench_scroll: false,
             no_restore: false,
             gui: false,
             snapshot: DEFAULT_SNAPSHOT.to_string(),
@@ -262,6 +264,13 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
 
     let suffix = if opts.probe_net {
         "probe-net"
+    } else if opts.bench_scroll {
+        match (opts.warp, opts.max_feature_level_9_3) {
+            (true, true) => "bench-warp-9_3",
+            (true, false) => "bench-warp",
+            (false, true) => "bench-default-9_3",
+            (false, false) => "bench-default",
+        }
     } else {
         match (opts.warp, opts.max_feature_level_9_3) {
             (true, true) => "warp-9_3",
@@ -403,12 +412,16 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     if opts.max_feature_level_9_3 {
         extra_flags.push_str(" --max-feature-level=9_3");
     }
+    if opts.bench_scroll {
+        extra_flags.push_str(" --bench-scroll");
+    }
+    let exit_ms = if opts.bench_scroll { 18_000 } else { 10_000 };
 
     // Запускаем yutate.exe в интерактивной сессии рабочего стола (Session 1) через .cmd и schtasks /it,
     // чтобы окно отобразилось на экране и попало на снимок экрана без проблем с экранированием кавычек.
     let host_launcher = out_dir.join("run-yutate.cmd");
     let launcher_content = format!(
-        "@echo off\r\n\"{guest_exe}\" --log-file \"{guest_log}\" --exit-after-ms 10000{extra_flags}\r\n"
+        "@echo off\r\n\"{guest_exe}\" --log-file \"{guest_log}\" --exit-after-ms {exit_ms}{extra_flags}\r\n"
     );
     fs::write(&host_launcher, launcher_content)
         .map_err(|e| format!("failed to write {}: {e}", host_launcher.display()))?;
@@ -439,8 +452,9 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     println!("vm-run: launching yutate.exe interactively in VM (mode={suffix})...");
     guest_cmd(&vbox, &cfg, &schtasks_create, "schtasks launch yutate")?;
 
-    // Ждём отрисовки окна и снимаем скриншот рабочего стола ВМ.
-    thread::sleep(Duration::from_secs(5));
+    // Ждём отрисовки окна (в режиме --bench-scroll — загрузки миниатюр и начала прокрутки) и снимаем скриншот.
+    let screenshot_wait_s = if opts.bench_scroll { 11 } else { 5 };
+    thread::sleep(Duration::from_secs(screenshot_wait_s));
     let screenshot_path = out_dir.join(format!("screenshot-{suffix}.png"));
     let screenshot_str = screenshot_path
         .to_str()
@@ -459,8 +473,9 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         println!("vm-run: saved screenshot -> {}", screenshot_path.display());
     }
 
-    // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms 10000).
-    thread::sleep(Duration::from_secs(7));
+    // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms).
+    let tail_wait_s = if opts.bench_scroll { 10 } else { 7 };
+    thread::sleep(Duration::from_secs(tail_wait_s));
     let _ = guest_cmd(
         &vbox,
         &cfg,
