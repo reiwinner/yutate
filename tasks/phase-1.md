@@ -44,7 +44,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 ---
 
 ### 1.A1. Видеодвижок: извлечение ссылок (yt-dlp + qjs)
-Статус: review (оркестратор: `yt-core::extract` + крейт `updater` — раскладка движка `tools\yt-dlp` / `%LOCALAPPDATA%\Yutate\engine\yt-dlp\<версия>`, обновление nightly с SHA-256, app-local UCRT, самотест, откат после 3 сбоев; CLI `--extract`, `--update-engine [--force]`, `--rollback-engine`; `crates/app/src/services.rs` — запросы для страниц. Exe в архиве называется `yt-dlp_x86.exe`. **Осталось потоку А: проверка в ВМ** — `--extract` для 5 видео из `tests/videos.toml`, `--update-engine --force`, подмена версии на старую → обновление, 3 сбоя → откат; цифры в Handoff)
+Статус: done (проверено потоком А в ВМ 16.12: быстрый путь 4,2–5,4 с, полный путь на 18+ embed, обновление/откат движка — см. Handoff)
 Поток: А. Ветка `t/1.a1-extractor` от main.
 Зачем: надёжно и быстро получать проигрываемые потоки на планшете (D-005, D-020, R3, R14).
 Сделать:
@@ -82,7 +82,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
   - В `yt_core::extract::formats::PlayableStreams::best_audio` при `Stage::Full` выбирался 6-канальный `itag 258` (388 кбит/с) вместо стерео `itag 140` (128 кбит/с) из-за `tbr.min(160.0)`. Добавлен разбор `audio_channels` и приоритет стерео (`audio_channels <= 2`) как в прототипе 0.5; в ВМ `Stage::Full` теперь выбирает `itag 140`.
 
 ### 1.A2. Плеер как компонент
-Статус: review
+Статус: done
 Поток: А. Ветка `t/1.a2-player` от `main`.
 Зачем: из прототипов 0.4/0.5 сделать переиспользуемый плеер без собственного окна (D-004).
 Сделать:
@@ -141,7 +141,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - **Bundle для оркестратора:** `target\a2.bundle` (`git bundle create target\a2.bundle origin/main..t/1.a2-player`).
 
 ### 1.A3. Страница видео и элементы управления
-Статус: ready (после слияния B1 в main и A2)
+Статус: ready (A2 и B3 в main; запускается 16.12)
 Поток: А. Ветка `t/1.a3-video-page` от main (после слияния B1) + слияние своих A1/A2.
 Зачем: главный экран подарка.
 Сделать:
@@ -229,7 +229,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Hyper-V на ноутбуке всё ещё активен (NEM в `VBox.log`) — нужно выключить VBS / «Целостность памяти»; до этого к/с в ВМ не показательны.
 
 ### 1.B2. Клиент данных YouTube (`yt-core`)
-Статус: review (сделал оркестратор: `yt-core::innertube` + модели + `thumbs`, 31 юнит-тест; живая проверка — `yutate --probe-yt`, фикстуры — `yutate --dump-innertube <папка>`; ждёт прогона на ноутбуке/в ВМ — из облака YouTube недоступен)
+Статус: done (живая проверка в ВМ и на ноутбуке 8/8, фикстуры и исправления — Handoff 1.B3)
 Поток: Б. Ветка `t/1.b2-ytcore` от main.
 Зачем: D-021 — своя реализация InnerTube вместо прототипа.
 Сделать:
@@ -241,7 +241,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 Приёмка: `yutate.exe --probe-innertube` переведён на новый клиент и проходит в ВМ; тесты на фикстурах зелёные.
 
 ### 1.B3. Страницы: главная, поиск, канал, история
-Статус: review
+Статус: done
 Поток: Б. Ветка `t/1.b3-pages` от main (после слияния B1 и B2).
 Сделать:
 - **Главная (хаб):** крупное поле поиска; секция «Недавно просмотренные» (локальная история); секция-подсказка «Найдите что-нибудь» при пустой истории.
@@ -311,6 +311,23 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
   - Из ревью 1.B1: `ImageCache` в `metro-ui` по-прежнему имеет собственную копию `build_shared_http_client`/`youtube_thumb_url` (т.к. `metro-ui` не зависит от `yt-core`), однако все реальные страницы 1.B3 строят URL миниатюр и аватарок исключительно через `services` / `yt_core::thumbs`. Если оркестратор решит объединить создание `reqwest::Client`, можно передать готовый `Client` из `yt_core::net::build_http_client` в `ShellConfig` (после слияния A3).
   - Старый флаг `--probe-innertube` (`yt_core::probe`) не трогал (правило 10), проверка нового клиента идёт через `--probe-yt`.
 - **Bundle для оркестратора:** `C:\agent-projects\youteight-b\target\b3.bundle` (`git bundle create target\b3.bundle origin/main..t/1.b3-pages`).
+
+**Ревью 1.A1/1.A2 и 1.B3 (оркестратор, 2026-12-16): принято, слито в main.**
+- A2: `media::Player` на общем устройстве, откат MSE → itag 18, смена качества за 181 мс с дрейфом 0,01 с, 10 открытий +3 МиБ, 720p в ВМ ≤ 97 МиБ — в бюджете. Найденная утечка HANDLE swapchain исправлена — хорошо.
+- B3: страницы на `services`/`FeedState`, живые фикстуры InnerTube и 4 правки разбора; в ВМ сквозной самотест PASS, 52 к/с, ≤ 70 МиБ.
+- Для A3: `VideoStubPage` заменить настоящей страницей (переиспользовать её разметку «Далее» и запись истории), плеер — `media::Player`, HUD — `hud_logic`.
+
+### 1.B4. Аккаунт: экран входа с QR-кодом и лента подписок (после подарка не блокирует)
+Статус: ready
+Поток: Б. Ветка `t/1.b4-account` от main.
+Зачем: вход в Google (0.7 готов на уровне данных и CLI) и подписки — без них клиент не заменяет официальный.
+Сделать:
+- Кнопка «Войти» в панели команд главной (видна, только если `account::session()` есть). Экран входа: крупный код `user_code`, адрес `google.com/device`, **QR-код** на `DeviceCode::qr_url()` (крейт `qrcodegen` разрешён оркестратором: чистый Rust, без зависимостей; рисовать модулями через Direct2D, тихая зона 4 модуля), таймер «Код действует N мин», опрос `auth::poll_token` в фоне с учётом `SlowDown`, «Отмена». После входа — «Вы вошли» и возврат.
+- На главной при входе — плитки «Подписки»: каналы из `DataApi::subscriptions` (все страницы, кэш на сессию), лента новых видео — RSS этих каналов (`InnerTubeClient::rss`, по 4 параллельно, без квоты), слияние по дате, 60 последних. Страница «Все подписки» — список каналов → страница канала из B3.
+- Кнопка «Нравится» на странице видео — только интерфейс-заготовка не нужна, это сделает A3 после слияния; здесь — `services`: `DataRequest::Subscriptions`, `SubscriptionFeed`, `Rating(id)`, `Rate(id, Rating)` через `account::session()`.
+- «Выйти» (с подтверждением) → `AuthSession::sign_out`.
+- Ошибки — `error_text` (ключи `error_auth_*`, `error_quota_exceeded` уже есть). `NeedsRelogin` → снова экран входа.
+Приёмка: в ВМ и на ноутбуке вход тестовым аккаунтом по QR/коду, лента подписок, выход; токен переживает перезапуск; снимки экрана; `oauth.json` не попадает в git и логи.
 
 ### 1.C1. Упаковка и релиз-кандидат
 Статус: in-progress (готово: `.github/workflows/release.yml` — сборка, qjs, yt-dlp nightly с SHA256, app-local UCRT, zip, публикация по тегу; `docs/release/README-ru.txt`. Осталось: прогон на чистой ВМ, сверить README с реальным интерфейсом)
