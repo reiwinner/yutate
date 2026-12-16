@@ -132,7 +132,12 @@ impl DataApi<'_> {
             q.push_str("&pageToken=");
             q.push_str(&url_encode(t));
         }
-        Ok(parse_playlists(&self.get(&q).await?))
+        match self.get(&q).await {
+            Ok(v) => Ok(parse_playlists(&v)),
+            // У аккаунта без канала YouTube своих плейлистов нет — это не ошибка.
+            Err(e) if is_no_channel(&e) => Ok(Page::default()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Моя оценка видео (1 единица).
@@ -177,6 +182,11 @@ fn api_error(status: u16, v: &Value) -> AuthError {
         (401, _) => AuthError::NeedsRelogin,
         _ => AuthError::Http(status, format!("{reason} {msg}").trim().to_string()),
     }
+}
+
+/// Аккаунт Google без созданного канала YouTube (`channelNotFound` на `mine=true`).
+pub fn is_no_channel(e: &AuthError) -> bool {
+    matches!(e, AuthError::Http(404, m) if m.contains("channelNotFound"))
 }
 
 fn best_thumb(snippet: &Value) -> Option<String> {
