@@ -14,6 +14,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 windows = { version = "0.58", default-features = false }

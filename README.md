@@ -6,7 +6,7 @@
 
 ## Состояние проекта
 
-Проект находится на этапе Фазы 0 (разведка и проверка тулчейна).
+Фаза 0 (разведка) пройдена; идёт работа над первой версией (см. [STATUS.md](STATUS.md)).
 
 - План и архитектура: [PLAN.md](PLAN.md)
 - Текущий статус: [STATUS.md](STATUS.md)
@@ -22,3 +22,7 @@ cargo xtask check
 cargo xtask build --release
 cargo xtask run -- --warp
 ```
+
+## Лицензия
+
+GPL-3.0-or-later — см. [LICENSE](LICENSE). Сторонние компоненты в сборке: yt-dlp (Unlicense), quickjs-ng (MIT).
