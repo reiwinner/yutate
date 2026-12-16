@@ -324,7 +324,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 Сделать:
 - Кнопка «Войти» в панели команд главной (видна, только если `account::session()` есть). Экран входа: крупный код `user_code`, адрес `google.com/device`, **QR-код** на `DeviceCode::qr_url()` (крейт `qrcodegen` разрешён оркестратором: чистый Rust, без зависимостей; рисовать модулями через Direct2D, тихая зона 4 модуля), таймер «Код действует N мин», опрос `auth::poll_token` в фоне с учётом `SlowDown`, «Отмена». После входа — «Вы вошли» и возврат.
 - На главной при входе — плитки «Подписки»: каналы из `DataApi::subscriptions` (все страницы, кэш на сессию), лента новых видео — RSS этих каналов (`InnerTubeClient::rss`, по 4 параллельно, без квоты), слияние по дате, 60 последних. Страница «Все подписки» — список каналов → страница канала из B3.
-- Кнопка «Нравится» на странице видео — только интерфейс-заготовка не нужна, это сделает A3 после слияния; здесь — `services`: `DataRequest::Subscriptions`, `SubscriptionFeed`, `Rating(id)`, `Rate(id, Rating)` через `account::session()`.
+- Кнопку «Нравится» на странице видео не делать (её добавит A3 после слияния); здесь только запросы в `services`: `DataRequest::Subscriptions`, `SubscriptionFeed`, `Rating(id)`, `Rate(id, Rating)` через `account::session()`.
 - «Выйти» (с подтверждением) → `AuthSession::sign_out`.
 - Ошибки — `error_text` (ключи `error_auth_*`, `error_quota_exceeded` уже есть). `NeedsRelogin` → снова экран входа.
 Приёмка: в ВМ и на ноутбуке вход тестовым аккаунтом по QR/коду, лента подписок, выход; токен переживает перезапуск; снимки экрана; `oauth.json` не попадает в git и логи.
