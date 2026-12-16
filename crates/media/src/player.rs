@@ -384,9 +384,20 @@ impl Player {
         streams: &PlayableStreams,
         choice: QualityChoice,
     ) -> Result<(), PlayerError> {
+        self.open_at(streams, choice, 0.0)
+    }
+
+    /// Открывает видео с выбранным качеством, начиная с указанной позиции `start_at_secs`
+    /// (для продолжения из истории или повторного открытия после обновления ссылок).
+    pub fn open_at(
+        &mut self,
+        streams: &PlayableStreams,
+        choice: QualityChoice,
+        start_at_secs: f64,
+    ) -> Result<(), PlayerError> {
         self.streams = Some(streams.clone());
         self.attempted_progressive_fallback = false;
-        self.open_resolved(choice, 0.0, false)
+        self.open_resolved(choice, start_at_secs.max(0.0), false)
     }
 
     /// Переключает качество текущего видео без перезапуска страницы с сохранением позиции и паузы.

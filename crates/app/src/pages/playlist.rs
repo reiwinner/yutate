@@ -13,7 +13,7 @@ use metro_ui::{
 use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::{Item, VideoCard};
 
-use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoStubPage};
+use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoPage};
 use crate::services::{self, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 204;
@@ -356,7 +356,7 @@ impl Page for PlaylistPage {
                 ListEvent::Clicked(idx) => {
                     if let Some(card) = self.video_cards.get(idx).cloned() {
                         let s = ctx.strings();
-                        ctx.navigate(Box::new(VideoStubPage::new(s, card, self.selftest.clone())));
+                        ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
                     }
                     return true;
                 }

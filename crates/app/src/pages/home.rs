@@ -12,7 +12,7 @@ use metro_ui::{
 use yt_core::VideoCard;
 
 use crate::pages::search_bar::{SearchBar, SearchBarAction};
-use crate::pages::{page_left_margin, LiveSelftest, SearchPage, SelftestStep, VideoStubPage};
+use crate::pages::{page_left_margin, LiveSelftest, SearchPage, SelftestStep, VideoPage};
 use crate::services::{self, EngineUpdateReply};
 
 const RECENT_LIMIT: usize = 60;
@@ -30,6 +30,8 @@ pub struct HomePage {
     selftest: Option<LiveSelftest>,
     selftest_typed: bool,
     selftest_logged_suggest: bool,
+    selftest_logged_video_history: bool,
+    selftest_history_logged_tick: Option<u32>,
 }
 
 impl HomePage {
@@ -50,6 +52,8 @@ impl HomePage {
             selftest,
             selftest_typed: false,
             selftest_logged_suggest: false,
+            selftest_logged_video_history: false,
+            selftest_history_logged_tick: None,
         }
     }
 
@@ -147,7 +151,77 @@ impl HomePage {
                     ctx.request_exit();
                 }
             }
-            SelftestStep::Done if ticks >= 8 => {
+            SelftestStep::VideoSearchSubmit if ticks >= 3 => {
+                st.set_step(SelftestStep::VideoSearchLoaded);
+                self.open_search(ctx, "космос".to_string());
+            }
+            SelftestStep::VideoHomeHistory => {
+                if ticks >= 5 && !self.selftest_logged_video_history {
+                    self.selftest_logged_video_history = true;
+                    self.selftest_history_logged_tick = Some(ticks);
+                    let ws_mib = platform::query_memory_stats()
+                        .map(|m| m.working_set_mib())
+                        .unwrap_or(0.0);
+                    let v1_id = st.video1_card().map(|c| c.id).unwrap_or_default();
+                    let v2_id = st.video2_card().map(|c| c.id).unwrap_or_default();
+                    let (v1_pos, v1_dur, v1_prog, v2_pos, v2_dur, v2_prog) = {
+                        let hist = services::history();
+                        let e1 = hist.get(&v1_id);
+                        let e2 = hist.get(&v2_id);
+                        (
+                            e1.map(|e| e.position_secs).unwrap_or(0.0),
+                            e1.map(|e| e.duration_secs).unwrap_or(0.0),
+                            e1.map(|e| e.progress()).unwrap_or(0.0),
+                            e2.map(|e| e.position_secs).unwrap_or(0.0),
+                            e2.map(|e| e.duration_secs).unwrap_or(0.0),
+                            e2.map(|e| e.progress()).unwrap_or(0.0),
+                        )
+                    };
+                    let ok = self.recent_cards.len() >= 2 && v1_prog > 0.0 && v2_prog > 0.0;
+                    st.record_history_progress_ok(ok);
+                    platform::logging::info(&format!(
+                        "selftest_stage=video_home_history count={} v1={}({:.1}/{:.1} {:.0}%) v2={}({:.1}/{:.1} {:.0}%) ok={} ws_mib={:.2}",
+                        self.recent_cards.len(),
+                        v1_id,
+                        v1_pos,
+                        v1_dur,
+                        v1_prog * 100.0,
+                        v2_id,
+                        v2_pos,
+                        v2_dur,
+                        v2_prog * 100.0,
+                        ok,
+                        ws_mib
+                    ));
+                }
+                if self.selftest_logged_video_history
+                    && ticks.saturating_sub(self.selftest_history_logged_tick.unwrap_or(ticks)) >= 6
+                {
+                    let v1_id = st.video1_card().map(|c| c.id).unwrap_or_default();
+                    let resume_card = self
+                        .recent_cards
+                        .iter()
+                        .find(|c| c.id == v1_id)
+                        .cloned()
+                        .or_else(|| st.video1_card());
+                    if let Some(card) = resume_card {
+                        st.set_step(SelftestStep::VideoResumeCheck);
+                        let s = ctx.strings();
+                        ctx.navigate(Box::new(VideoPage::new(s, card, Some(st))));
+                    } else {
+                        st.set_step(SelftestStep::VideoLeakEnterSearch);
+                    }
+                }
+            }
+            SelftestStep::VideoLeakEnterSearch if ticks >= 3 => {
+                if st.leak_target_cycles() == 0 {
+                    st.finish_video_flow();
+                } else {
+                    st.set_step(SelftestStep::VideoLeakOnSearch);
+                    self.open_search(ctx, "космос".to_string());
+                }
+            }
+            SelftestStep::Done if ticks >= 6 => {
                 ctx.request_exit();
             }
             _ => {}
@@ -266,7 +340,7 @@ impl Page for HomePage {
         if let TileGridEvent::Clicked(idx) = grid_ev {
             if let Some(card) = self.recent_cards.get(idx).cloned() {
                 let s = ctx.strings();
-                ctx.navigate(Box::new(VideoStubPage::new(s, card, self.selftest.clone())));
+                ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
             }
             return true;
         }

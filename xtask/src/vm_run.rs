@@ -19,6 +19,8 @@ pub struct VmRunOptions {
     pub probe_net: bool,
     pub bench_scroll: bool,
     pub shell_selftest: bool,
+    pub video_selftest: bool,
+    pub video_selftest_cycles: Option<u32>,
     pub legacy_hub: bool,
     pub cli: Option<String>,
     pub tools: Option<PathBuf>,
@@ -36,6 +38,8 @@ impl Default for VmRunOptions {
             probe_net: false,
             bench_scroll: false,
             shell_selftest: false,
+            video_selftest: false,
+            video_selftest_cycles: None,
             legacy_hub: false,
             cli: None,
             tools: None,
@@ -393,6 +397,12 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         "cli"
     } else if opts.probe_net {
         "probe-net"
+    } else if opts.video_selftest {
+        if opts.warp {
+            "video-selftest-warp-9_3"
+        } else {
+            "video-selftest-default-9_3"
+        }
     } else if opts.shell_selftest {
         if opts.warp {
             "selftest-warp-9_3"
@@ -633,7 +643,15 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     if opts.shell_selftest {
         extra_flags.push_str(" --shell-selftest");
     }
-    let exit_ms = if opts.shell_selftest {
+    if opts.video_selftest {
+        extra_flags.push_str(" --video-selftest");
+        if let Some(c) = opts.video_selftest_cycles {
+            extra_flags.push_str(&format!(" --video-selftest-cycles={c}"));
+        }
+    }
+    let exit_ms = if opts.video_selftest {
+        210_000
+    } else if opts.shell_selftest {
         42_000
     } else if opts.bench_scroll {
         18_000
@@ -680,24 +698,39 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
     let _ = fs::remove_file(&host_log_path);
 
-    if opts.shell_selftest {
-        // В режиме живого самотеста 1.B3 опрашиваем лог в ВМ и снимаем экран на каждом этапе.
-        let stages = [
-            "home_empty",
-            "suggest",
-            "search_results",
-            "channel_videos",
-            "channel_playlists",
-            "playlist",
-            "home_history",
-        ];
-        for stage in &stages {
+    if opts.shell_selftest || opts.video_selftest {
+        // В режиме живого самотеста 1.B3 / 1.A3 опрашиваем лог в ВМ и снимаем экран на каждом этапе.
+        let stages: &[&str] = if opts.video_selftest {
+            &[
+                "video_search_results",
+                "video_playing",
+                "video_seeked",
+                "video_quality_menu",
+                "video_quality_switched",
+                "video_fullscreen",
+                "video_second",
+                "video_home_history",
+                "video_resumed",
+            ]
+        } else {
+            &[
+                "home_empty",
+                "suggest",
+                "search_results",
+                "channel_videos",
+                "channel_playlists",
+                "playlist",
+                "home_history",
+            ]
+        };
+        let poll_timeout_s = if opts.video_selftest { 225 } else { 52 };
+        for stage in stages {
             let _ = fs::remove_file(out_dir.join(format!("screenshot-{suffix}-{stage}.png")));
         }
         let mut captured = vec![false; stages.len()];
         let poll_start = Instant::now();
-        while poll_start.elapsed() < Duration::from_secs(52) {
-            thread::sleep(Duration::from_millis(650));
+        while poll_start.elapsed() < Duration::from_secs(poll_timeout_s) {
+            thread::sleep(Duration::from_millis(300));
             // VirtualBox `guestcontrol copyfrom` не усекает существующий файл на хосте — удаляем перед копированием.
             let _ = fs::remove_file(&host_log_path);
             let copied = run_vbox(
@@ -771,7 +804,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     }
 
     // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms).
-    let tail_wait_s = if opts.shell_selftest {
+    let tail_wait_s = if opts.shell_selftest || opts.video_selftest {
         3
     } else if opts.bench_scroll {
         10

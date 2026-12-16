@@ -54,6 +54,8 @@ struct CliArgs {
     bench_scroll: bool,
     shell_selftest: bool,
     shell_selftest_demo: bool,
+    video_selftest: bool,
+    video_selftest_cycles: Option<u32>,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -148,6 +150,12 @@ impl CliArgs {
                 "--bench-scroll" => args.bench_scroll = true,
                 "--shell-selftest" => args.shell_selftest = true,
                 "--shell-selftest-demo" => args.shell_selftest_demo = true,
+                "--video-selftest" => args.video_selftest = true,
+                "--video-selftest-cycles" => {
+                    if let Some(n) = it.next() {
+                        args.video_selftest_cycles = n.as_ref().parse::<u32>().ok();
+                    }
+                }
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -183,6 +191,8 @@ impl CliArgs {
                         args.ytdlp = Some(p.to_string());
                     } else if let Some(p) = arg.strip_prefix("--qjs=") {
                         args.qjs = Some(p.to_string());
+                    } else if let Some(n) = arg.strip_prefix("--video-selftest-cycles=") {
+                        args.video_selftest_cycles = n.parse::<u32>().ok();
                     }
                 }
             }
@@ -578,9 +588,10 @@ fn main() {
         return;
     }
 
-    // Основной режим (Фаза 1, 1.B3): однооконная оболочка Modern UI + реальные страницы YouTube.
+    // Основной режим (Фаза 1, 1.B3 + 1.A3): однооконная оболочка Modern UI + реальные страницы YouTube.
     // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)
     // доступны только за `--shell-selftest-demo` или `--bench-scroll`.
+    services::set_extractor_overrides(cli.ytdlp.clone(), cli.qjs.clone());
     let shell_config = ShellConfig {
         app_version: APP_VERSION.to_string(),
         lang: l10n::Lang::Ru,
@@ -601,7 +612,15 @@ fn main() {
             },
         ))
     } else {
-        let selftest = cli.shell_selftest.then(LiveSelftest::new);
+        let selftest = if cli.video_selftest {
+            Some(LiveSelftest::new_video_flow(
+                cli.video_selftest_cycles.unwrap_or(10),
+            ))
+        } else if cli.shell_selftest {
+            Some(LiveSelftest::new())
+        } else {
+            None
+        };
         Box::new(HomePage::new(s, selftest))
     };
 
@@ -690,6 +709,8 @@ mod tests {
             "--bench-scroll",
             "--shell-selftest",
             "--shell-selftest-demo",
+            "--video-selftest",
+            "--video-selftest-cycles=10",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -718,6 +739,8 @@ mod tests {
         assert!(cli.bench_scroll);
         assert!(cli.shell_selftest);
         assert!(cli.shell_selftest_demo);
+        assert!(cli.video_selftest);
+        assert_eq!(cli.video_selftest_cycles, Some(10));
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }
