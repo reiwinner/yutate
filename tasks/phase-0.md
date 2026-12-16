@@ -341,7 +341,7 @@ Handoff:
 - Отложено: главная/подписки/история/«Смотреть позже» с cookies, ТВ-вход.
 
 ### 0.7. Google OAuth (device flow) + Data API
-Статус: ready (после 0.2; нужен проект Google Cloud от владельца)
+Статус: ready (проект Google Cloud готов 16.12: клиент TV в `oauth.local.json` в корне репозитория, вне git; External/Testing, тестовый аккаунт добавлен)
 Чек-лист владельца:
 - [ ] Создать проект в Google Cloud.
 - [ ] Включить YouTube Data API v3.
