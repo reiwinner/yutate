@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod account;
 mod cli_tools;
 mod hub_demo;
 mod l10n;

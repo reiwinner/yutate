@@ -3,7 +3,10 @@
 //! - `--probe-yt [запрос]` — новый клиент InnerTube: поиск → видео → канал → плейлист → RSS (1.B2);
 //! - `--dump-innertube <папка>` — сохранить сырые ответы InnerTube как фикстуры для тестов;
 //! - `--update-engine [--force]` — проверить и поставить свежий yt-dlp nightly (самотест, откат);
-//! - `--rollback-engine` — откатить yt-dlp на предыдущую версию.
+//! - `--rollback-engine` — откатить yt-dlp на предыдущую версию;
+//! - `--login` — вход в Google по коду (device flow), токены под DPAPI (0.7);
+//! - `--account-test [id видео]` — подписки, свои плейлисты, оценка видео через Data API;
+//! - `--logout` — выйти и отозвать токены.
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -27,6 +30,12 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "update-engine"
     } else if pos("--rollback-engine").is_some() {
         "rollback-engine"
+    } else if pos("--login").is_some() {
+        "login"
+    } else if pos("--account-test").is_some() {
+        "account-test"
+    } else if pos("--logout").is_some() {
+        "logout"
     } else {
         return None;
     };
@@ -59,6 +68,12 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
                 1
             }
         },
+        "login" => run_login(app_version),
+        "account-test" => run_account_test(
+            value("--account-test").filter(|v| !v.starts_with("--")),
+            app_version,
+        ),
+        "logout" => run_logout(app_version),
         _ => match value("--dump-innertube") {
             Some(dir) => run_dump(Path::new(&dir), app_version),
             None => 2,
@@ -456,6 +471,189 @@ fn run_update_engine(force: bool, app_version: &str) -> i32 {
         }
         Err(e) => {
             println!("update ok=false ms={} err={e}", t.elapsed().as_millis());
+            1
+        }
+    }
+}
+
+fn account_or_exit() -> Result<std::sync::Arc<yt_core::auth::AuthSession>, i32> {
+    match crate::account::session() {
+        Some(s) => Ok(s),
+        None => {
+            println!("account ok=false err=not_configured");
+            println!(
+                "Положите oauth.json (клиент «TVs and Limited Input devices») рядом с yutate.exe."
+            );
+            for p in crate::account::credential_candidates() {
+                println!("  искал: {}", p.display());
+            }
+            Err(2)
+        }
+    }
+}
+
+fn run_login(app_version: &str) -> i32 {
+    use yt_core::auth::{poll_token, start_device_flow, PollOutcome, SCOPE_YOUTUBE};
+    let session = match account_or_exit() {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+    if let Some((_, src)) = crate::account::load_client_credentials() {
+        println!("account client_source={src}");
+    }
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("account ok=false err={e}");
+            return 1;
+        }
+    };
+    let rt = runtime();
+    let code = match rt.block_on(start_device_flow(
+        &http,
+        session.credentials(),
+        SCOPE_YOUTUBE,
+    )) {
+        Ok(c) => c,
+        Err(e) => {
+            println!("login ok=false stage=device_code err={e}");
+            return 1;
+        }
+    };
+    println!();
+    println!(
+        "  Откройте {} и введите код: {}",
+        code.verification_url, code.user_code
+    );
+    println!("  (или ссылка для QR: {})", code.qr_url());
+    println!("  Код действует {} мин.", code.expires_in_secs / 60);
+    println!();
+    let started = Instant::now();
+    let mut interval = code.interval_secs;
+    loop {
+        if started.elapsed().as_secs() > code.expires_in_secs {
+            println!("login ok=false err=code_expired");
+            return 1;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(interval));
+        match rt.block_on(poll_token(&http, session.credentials(), &code, interval)) {
+            Ok(PollOutcome::Pending) => {}
+            Ok(PollOutcome::SlowDown(n)) => interval = n,
+            Ok(PollOutcome::Granted(tokens)) => {
+                let scope_ok = tokens.has_scope(SCOPE_YOUTUBE);
+                return match session.sign_in(tokens) {
+                    Ok(()) => {
+                        println!(
+                            "login ok=true scope_youtube={scope_ok} waited_s={} store={}",
+                            started.elapsed().as_secs(),
+                            crate::account::DpapiFileStore::default_path().display()
+                        );
+                        0
+                    }
+                    Err(e) => {
+                        println!("login ok=false stage=store err={e}");
+                        1
+                    }
+                };
+            }
+            Err(e) => {
+                println!("login ok=false stage=poll err={e}");
+                return 1;
+            }
+        }
+    }
+}
+
+fn run_account_test(video_id: Option<String>, app_version: &str) -> i32 {
+    use yt_core::dataapi::DataApi;
+    let session = match account_or_exit() {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+    if !session.is_signed_in() {
+        println!("account ok=false err=not_signed_in (сначала yutate --login)");
+        return 1;
+    }
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("account ok=false err={e}");
+            return 1;
+        }
+    };
+    let rt = runtime();
+    let api = DataApi {
+        http: &http,
+        session: &session,
+    };
+    let mut failed = 0;
+    let t = Instant::now();
+    match rt.block_on(api.subscriptions(None)) {
+        Ok(p) => {
+            let names: Vec<_> = p
+                .items
+                .iter()
+                .take(5)
+                .map(|c| c.channel.name.as_str())
+                .collect();
+            println!(
+                "account subscriptions ok=true first_page={} more={} ms={} sample={names:?}",
+                p.items.len(),
+                p.continuation.is_some(),
+                t.elapsed().as_millis()
+            );
+        }
+        Err(e) => {
+            failed += 1;
+            println!("account subscriptions ok=false err={e}");
+        }
+    }
+    let t = Instant::now();
+    match rt.block_on(api.my_playlists(None)) {
+        Ok(p) => println!(
+            "account playlists ok=true count={} ms={}",
+            p.items.len(),
+            t.elapsed().as_millis()
+        ),
+        Err(e) => {
+            failed += 1;
+            println!("account playlists ok=false err={e}");
+        }
+    }
+    let vid = video_id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());
+    match rt.block_on(api.rating(&vid)) {
+        Ok(r) => println!("account rating ok=true video={vid} rating={}", r.as_str()),
+        Err(e) => {
+            failed += 1;
+            println!("account rating ok=false err={e}");
+        }
+    }
+    println!(
+        "account quota_typical_day={} units (limit 10000/day per project)",
+        yt_core::dataapi::typical_day_quota()
+    );
+    i32::from(failed > 0)
+}
+
+fn run_logout(app_version: &str) -> i32 {
+    let session = match account_or_exit() {
+        Ok(s) => s,
+        Err(c) => return c,
+    };
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("logout ok=false err={e}");
+            return 1;
+        }
+    };
+    match runtime().block_on(session.sign_out(&http)) {
+        Ok(()) => {
+            println!("logout ok=true");
+            0
+        }
+        Err(e) => {
+            println!("logout ok=false err={e}");
             1
         }
     }

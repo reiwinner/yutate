@@ -1,0 +1,112 @@
+//! Аккаунт Google (0.7): где взять OAuth-клиент, где хранить токены, общий сеанс.
+//!
+//! Клиент ищется так (первый найденный):
+//! 1. `oauth.json` рядом с `yutate.exe` (владелец кладёт его в папку вручную, в релиз и git он не входит);
+//! 2. `%LOCALAPPDATA%\Yutate\oauth.json` («свой client ID» для форков);
+//! 3. `oauth.local.json` рядом с exe или выше по папкам (до 5 уровней) — разработка в репозитории.
+//!
+//! Токены — в `%LOCALAPPDATA%\Yutate\account.bin`, зашифрованы DPAPI под пользователя Windows.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use yt_core::auth::{AuthSession, ClientCredentials, SecretStore};
+
+use crate::cli_tools::local_data_dir;
+
+/// Файл токенов под DPAPI.
+pub struct DpapiFileStore {
+    path: PathBuf,
+}
+
+impl DpapiFileStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn default_path() -> PathBuf {
+        local_data_dir().join("account.bin")
+    }
+}
+
+impl SecretStore for DpapiFileStore {
+    fn load(&self) -> Option<Vec<u8>> {
+        let blob = fs::read(&self.path).ok()?;
+        match platform::dpapi::unprotect(&blob) {
+            Ok(plain) => Some(plain),
+            Err(e) => {
+                // Другой пользователь / другой компьютер / порча — просто «не вошли».
+                platform::logging::warn(&format!("account: cannot decrypt token file: {e}"));
+                None
+            }
+        }
+    }
+
+    fn save(&self, data: &[u8]) -> Result<(), String> {
+        let blob = platform::dpapi::protect(data)?;
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = self.path.with_extension("bin.tmp");
+        fs::write(&tmp, blob).map_err(|e| e.to_string())?;
+        if self.path.exists() {
+            let _ = fs::remove_file(&self.path);
+        }
+        fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// Где искать файл клиента (по порядку).
+pub fn credential_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let exe_dir = platform::paths::exe_dir();
+    if let Some(d) = &exe_dir {
+        out.push(d.join("oauth.json"));
+    }
+    out.push(local_data_dir().join("oauth.json"));
+    let mut dir = exe_dir;
+    for _ in 0..6 {
+        let Some(d) = dir else { break };
+        out.push(d.join("oauth.local.json"));
+        dir = d.parent().map(PathBuf::from);
+    }
+    out
+}
+
+/// OAuth-клиент или `None`, если вход не настроен (тогда кнопку входа через Google не показываем).
+pub fn load_client_credentials() -> Option<(ClientCredentials, String)> {
+    for p in credential_candidates() {
+        if let Ok(bytes) = fs::read(&p) {
+            match ClientCredentials::from_json(&bytes) {
+                Ok(c) => return Some((c, p.display().to_string())),
+                Err(e) => platform::logging::warn(&format!("account: bad {}: {e}", p.display())),
+            }
+        }
+    }
+    None
+}
+
+static SESSION: OnceLock<Option<Arc<AuthSession>>> = OnceLock::new();
+
+/// Общий сеанс приложения (`None` — вход через Google не настроен).
+pub fn session() -> Option<Arc<AuthSession>> {
+    SESSION
+        .get_or_init(|| {
+            load_client_credentials().map(|(creds, _)| {
+                Arc::new(AuthSession::new(
+                    creds,
+                    Box::new(DpapiFileStore::new(DpapiFileStore::default_path())),
+                ))
+            })
+        })
+        .clone()
+}

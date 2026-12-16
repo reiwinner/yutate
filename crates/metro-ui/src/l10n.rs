@@ -96,6 +96,11 @@ pub struct Strings {
     pub error_no_playable_formats: &'static str,
     pub error_extract_generic: &'static str,
     pub live_badge: &'static str,
+    pub error_auth_not_configured: &'static str,
+    pub error_auth_denied: &'static str,
+    pub error_auth_code_expired: &'static str,
+    pub error_auth_relogin: &'static str,
+    pub error_quota_exceeded: &'static str,
 }
 
 pub const RU: Strings = Strings {
@@ -184,6 +189,11 @@ pub const RU: Strings = Strings {
     error_no_playable_formats: "У этого видео нет формата, который умеет показывать этот компьютер.",
     error_extract_generic: "Не удалось открыть видео. Попробуйте ещё раз.",
     live_badge: "В ЭФИРЕ",
+    error_auth_not_configured: "Вход через Google в этой сборке не настроен.",
+    error_auth_denied: "Вход отменён на странице Google.",
+    error_auth_code_expired: "Код для входа устарел. Нажмите «Войти» ещё раз.",
+    error_auth_relogin: "Нужно войти в аккаунт Google заново.",
+    error_quota_exceeded: "YouTube на сегодня исчерпал лимит запросов для этого приложения. Завтра всё заработает снова.",
 };
 
 pub const EN: Strings = Strings {
@@ -272,6 +282,11 @@ pub const EN: Strings = Strings {
     error_no_playable_formats: "This video has no format that this computer can play.",
     error_extract_generic: "Could not open the video. Please try again.",
     live_badge: "LIVE",
+    error_auth_not_configured: "Google sign-in is not set up in this build.",
+    error_auth_denied: "Sign-in was cancelled on the Google page.",
+    error_auth_code_expired: "The sign-in code has expired. Press “Sign in” again.",
+    error_auth_relogin: "Please sign in to your Google account again.",
+    error_quota_exceeded: "YouTube's daily request limit for this app is used up. It will work again tomorrow.",
 };
 
 pub const UK: Strings = Strings {
@@ -360,6 +375,11 @@ pub const UK: Strings = Strings {
     error_no_playable_formats: "Це відео не має формату, який вміє показувати цей комп'ютер.",
     error_extract_generic: "Не вдалося відкрити відео. Спробуйте ще раз.",
     live_badge: "НАЖИВО",
+    error_auth_not_configured: "Вхід через Google у цій збірці не налаштовано.",
+    error_auth_denied: "Вхід скасовано на сторінці Google.",
+    error_auth_code_expired: "Код для входу застарів. Натисніть «Увійти» ще раз.",
+    error_auth_relogin: "Потрібно увійти в акаунт Google знову.",
+    error_quota_exceeded: "YouTube на сьогодні вичерпав ліміт запитів для цього застосунку. Завтра все запрацює знову.",
 };
 
 impl Strings {
@@ -378,6 +398,11 @@ impl Strings {
             "error_geo_blocked" => self.error_geo_blocked,
             "error_video_unavailable" => self.error_video_unavailable,
             "error_no_playable_formats" => self.error_no_playable_formats,
+            "error_auth_not_configured" => self.error_auth_not_configured,
+            "error_auth_denied" => self.error_auth_denied,
+            "error_auth_code_expired" => self.error_auth_code_expired,
+            "error_auth_relogin" => self.error_auth_relogin,
+            "error_quota_exceeded" => self.error_quota_exceeded,
             _ => self.error_extract_generic,
         }
     }

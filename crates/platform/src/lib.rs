@@ -1,6 +1,7 @@
 //! Платформенные обёртки Windows 8.1+ (DPI, память процесса, CPU, логи, мини-дампы, отчёты, сенсорная клавиатура).
 
 pub mod crash;
+pub mod dpapi;
 pub mod logging;
 pub mod paths;
 pub mod report;
