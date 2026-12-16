@@ -341,7 +341,7 @@ Handoff:
 - Отложено: главная/подписки/история/«Смотреть позже» с cookies, ТВ-вход.
 
 ### 0.7. Google OAuth (device flow) + Data API
-Статус: ready (проект Google Cloud готов 16.12: клиент TV в `oauth.local.json` в корне репозитория, вне git; External/Testing, тестовый аккаунт добавлен)
+Статус: review (сделано оркестратором 16.12; ждёт живой проверки входа на ноутбуке / в ВМ)
 Чек-лист владельца:
 - [ ] Создать проект в Google Cloud.
 - [ ] Включить YouTube Data API v3.
@@ -353,7 +353,14 @@ Handoff:
 - Запросы: `subscriptions.list(mine=true)`, `videos.rate`, `playlists.list(mine=true)`.
 - Посчитать расход квоты для типичного дня одного пользователя.
 Приёмка: работает на стенде A, токен переживает перезапуск, расчёт квоты — в отчёте.
-Handoff:
+Handoff: (оркестратор, 2026-12-16)
+- `yt_core::auth`: device flow (`start_device_flow` → `DeviceCode{user_code, verification_url, qr_url()}` → `poll_token` с `Pending`/`SlowDown`), `refresh_tokens`, `AuthSession` (автообновление за 2 мин до истечения, один refresh за раз, 401 → повтор с новым токеном, `invalid_grant` → `NeedsRelogin` и очистка), `sign_out` с отзывом токена. `Debug` у секретов скрывает значения.
+- `yt_core::dataapi`: `subscriptions` (50 на страницу), `my_playlists`, `rating`, `rate`; ошибки квоты → `QuotaExceeded`. Область доступа — `youtube` (для лайка `readonly` мало).
+- `platform::dpapi`: `CryptProtectData`/`CryptUnprotectData` через динамическую загрузку `crypt32.dll` (в импортах exe новой DLL нет, deps-check PASS), с собственной «солью». Тест туда-обратно проходит на Windows CI.
+- `app::account`: клиент из `oauth.json` рядом с exe → `%LOCALAPPDATA%\Yutate\oauth.json` → `oauth.local.json` выше по папкам (разработка); токены в `%LOCALAPPDATA%\Yutate\account.bin` под DPAPI. Клиент в релиз и в git не кладём — владелец сам положит `oauth.json` в папку на планшете.
+- CLI: `yutate --login` (код и ссылка в консоли), `yutate --account-test [id]` (подписки, плейлисты, оценка), `yutate --logout`.
+- Квота: типичный день одного пользователя ≈ 302 единицы (5×4 страницы подписок, 30 проверок лайка, 2 списка плейлистов, 4 лайка по 50, 1 подписка за 50) → проект на 10 000/сутки выдерживает ~30 активных пользователей; лента подписок по видео — через RSS каналов (без квоты).
+- Не сделано: экран входа с QR-кодом (UI, нужен генератор QR — предложение: крейт `qrcodegen`, без зависимостей), живая проверка `--login`/`--account-test`, проект в статусе Testing → refresh-токен живёт 7 дней.
 Ревью:
 
 ### 0.8. UI-набросок: хаб и прокрутка
