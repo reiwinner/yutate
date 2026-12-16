@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod extract;
+pub mod feed;
 pub mod history;
 pub mod innertube;
 pub mod json_util;
