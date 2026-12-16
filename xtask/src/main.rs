@@ -144,6 +144,8 @@ Commands:
       --bench-scroll        Run inertial scroll FPS benchmark (--exit-after-ms 18000)
       --shell-selftest      Run 1.B1 shell self-test (input, nav, 200-tile grid, dev report ZIP)
       --legacy-hub          Run Phase 0.8 60-tile hub prototype (for A/B comparison)
+      --cli=<args>          Run headless CLI mode with stdout/stderr saved to target/vm-run/yutate-cli.log
+      --tools=<dir>         Copy local directory to tools\\ next to yutate.exe in VM
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
   ytdlp-probe [options]     Run Phase 0.3 yt-dlp + QuickJS probe over tests/videos.toml
@@ -262,7 +264,8 @@ fn main() -> ExitCode {
         }
         "vm-run" => {
             let mut opts = vm_run::VmRunOptions::default();
-            for arg in &args[1..] {
+            let mut it = args[1..].iter();
+            while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--release" => opts.release = true,
                     "--warp" => opts.warp = true,
@@ -274,9 +277,23 @@ fn main() -> ExitCode {
                     "--legacy-hub" => opts.legacy_hub = true,
                     "--no-restore" => opts.no_restore = true,
                     "--gui" => opts.gui = true,
+                    "--cli" => {
+                        if let Some(s) = it.next() {
+                            opts.cli = Some(s.clone());
+                        }
+                    }
+                    "--tools" => {
+                        if let Some(s) = it.next() {
+                            opts.tools = Some(PathBuf::from(s));
+                        }
+                    }
                     other => {
                         if let Some(s) = other.strip_prefix("--snapshot=") {
                             opts.snapshot = s.to_string();
+                        } else if let Some(s) = other.strip_prefix("--cli=") {
+                            opts.cli = Some(s.to_string());
+                        } else if let Some(s) = other.strip_prefix("--tools=") {
+                            opts.tools = Some(PathBuf::from(s));
                         }
                     }
                 }

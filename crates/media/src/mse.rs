@@ -2,12 +2,12 @@
 //! `IMFMediaEngineClassFactoryEx::CreateMediaSourceExtension` + `IMFMediaEngineExtension`
 //! + два `IMFSourceBuffer` (видео и аудио) + матрица `IsTypeSupported`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, IUnknown, Interface, BSTR, HRESULT};
 use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL, HANDLE, RECT};
-use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Media::MediaFoundation::{
@@ -16,20 +16,20 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaEngineClassFactoryEx, IMFMediaEngineEx, IMFMediaEngineExtension,
     IMFMediaEngineExtension_Impl, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
     IMFMediaSourceExtension, IMFMediaSourceExtensionNotify, IMFMediaSourceExtensionNotify_Impl,
-    IMFSourceBuffer, IMFSourceBufferNotify, IMFSourceBufferNotify_Impl, MFCreateAsyncResult,
-    MFCreateAttributes, MFCreateDXGIDeviceManager, MFInvokeCallback, MFARGB,
-    MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_CANPLAY, MF_MEDIA_ENGINE_CANPLAY_MAYBE,
-    MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED, MF_MEDIA_ENGINE_CANPLAY_PROBABLY,
-    MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EXTENSION, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
-    MF_MSE_CALLBACK, MF_MSE_ERROR_NOERROR, MF_MSE_READY_CLOSED, MF_MSE_READY_ENDED,
-    MF_MSE_READY_OPEN, MF_OBJECT_MEDIASOURCE, MF_OBJECT_TYPE,
+    IMFShutdown, IMFSourceBuffer, IMFSourceBufferNotify, IMFSourceBufferNotify_Impl,
+    MFCreateAsyncResult, MFCreateAttributes, MFInvokeCallback, MFARGB, MF_MEDIA_ENGINE_CALLBACK,
+    MF_MEDIA_ENGINE_CANPLAY, MF_MEDIA_ENGINE_CANPLAY_MAYBE, MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED,
+    MF_MEDIA_ENGINE_CANPLAY_PROBABLY, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EXTENSION,
+    MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_MSE_CALLBACK, MF_MSE_ERROR_NOERROR,
+    MF_MSE_READY_CLOSED, MF_MSE_READY_ENDED, MF_MSE_READY_OPEN, MF_OBJECT_MEDIASOURCE,
+    MF_OBJECT_TYPE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
 
-use crate::{propvariant_to_u64, MediaEvent, MfGuard, PlayerStats};
+use crate::{create_dxgi_device_manager, propvariant_to_u64, MediaEvent, MfGuard, PlayerStats};
 use windows::Win32::Media::MediaFoundation::{
     MF_MEDIA_ENGINE_STATISTIC, MF_MEDIA_ENGINE_STATISTIC_BUFFER_PROGRESS,
     MF_MEDIA_ENGINE_STATISTIC_BYTES_DOWNLOADED, MF_MEDIA_ENGINE_STATISTIC_FRAMES_CORRUPTED,
@@ -102,10 +102,38 @@ fn can_play_label(v: MF_MEDIA_ENGINE_CANPLAY) -> &'static str {
     }
 }
 
+static LIVE_ENGINE_NOTIFY: AtomicUsize = AtomicUsize::new(0);
+static LIVE_SOURCE_NOTIFY: AtomicUsize = AtomicUsize::new(0);
+static LIVE_BUFFER_NOTIFY: AtomicUsize = AtomicUsize::new(0);
+static LIVE_EXT_BRIDGE: AtomicUsize = AtomicUsize::new(0);
+
+/// Число активных COM-коллбэков MSE (engine, source, buffer, bridge) для диагностики утечек.
+pub fn live_mse_com_counts() -> (usize, usize, usize, usize) {
+    (
+        LIVE_ENGINE_NOTIFY.load(Ordering::Relaxed),
+        LIVE_SOURCE_NOTIFY.load(Ordering::Relaxed),
+        LIVE_BUFFER_NOTIFY.load(Ordering::Relaxed),
+        LIVE_EXT_BRIDGE.load(Ordering::Relaxed),
+    )
+}
+
 #[implement(IMFMediaEngineNotify)]
 struct MseEngineNotify {
     tx: Sender<MseEvent>,
     wakeup: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl MseEngineNotify {
+    fn new(tx: Sender<MseEvent>, wakeup: Arc<dyn Fn() + Send + Sync>) -> Self {
+        LIVE_ENGINE_NOTIFY.fetch_add(1, Ordering::Relaxed);
+        Self { tx, wakeup }
+    }
+}
+
+impl Drop for MseEngineNotify {
+    fn drop(&mut self) {
+        LIVE_ENGINE_NOTIFY.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl IMFMediaEngineNotify_Impl for MseEngineNotify_Impl {
@@ -122,6 +150,19 @@ impl IMFMediaEngineNotify_Impl for MseEngineNotify_Impl {
 struct MseSourceNotify {
     tx: Sender<MseEvent>,
     wakeup: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl MseSourceNotify {
+    fn new(tx: Sender<MseEvent>, wakeup: Arc<dyn Fn() + Send + Sync>) -> Self {
+        LIVE_SOURCE_NOTIFY.fetch_add(1, Ordering::Relaxed);
+        Self { tx, wakeup }
+    }
+}
+
+impl Drop for MseSourceNotify {
+    fn drop(&mut self) {
+        LIVE_SOURCE_NOTIFY.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl IMFMediaSourceExtensionNotify_Impl for MseSourceNotify_Impl {
@@ -146,6 +187,19 @@ struct MseBufferNotify {
     kind: TrackKind,
     tx: Sender<MseEvent>,
     wakeup: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl MseBufferNotify {
+    fn new(kind: TrackKind, tx: Sender<MseEvent>, wakeup: Arc<dyn Fn() + Send + Sync>) -> Self {
+        LIVE_BUFFER_NOTIFY.fetch_add(1, Ordering::Relaxed);
+        Self { kind, tx, wakeup }
+    }
+}
+
+impl Drop for MseBufferNotify {
+    fn drop(&mut self) {
+        LIVE_BUFFER_NOTIFY.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl IMFSourceBufferNotify_Impl for MseBufferNotify_Impl {
@@ -175,11 +229,33 @@ impl IMFSourceBufferNotify_Impl for MseBufferNotify_Impl {
     }
 }
 
+/// Потокобезопасный слот для передачи `IMFMediaSourceExtension` в `IMFMediaEngineExtension`
+/// и гарантированного сброса ссылки при `shutdown()` (разрыв цикла COM-ссылок).
+struct BridgeMseSlot(Mutex<Option<IUnknown>>);
+
+// SAFETY: `IMFMediaSourceExtension` потокобезопасен (вызывается из рабочих потоков MF),
+// а доступ к `Option<IUnknown>` сериализован через `Mutex`.
+unsafe impl Send for BridgeMseSlot {}
+unsafe impl Sync for BridgeMseSlot {}
+
 /// Мост `IMFMediaEngineExtension`, передающий наш `IMFMediaSourceExtension` движку `IMFMediaEngine`
 /// при вызове `SetSource("mse://dash")` (официальный шаблон Win32 MSE с Windows 8.1).
 #[implement(IMFMediaEngineExtension)]
 struct MseExtensionBridge {
-    mse: Mutex<Option<IUnknown>>,
+    mse: Arc<BridgeMseSlot>,
+}
+
+impl MseExtensionBridge {
+    fn new(mse: Arc<BridgeMseSlot>) -> Self {
+        LIVE_EXT_BRIDGE.fetch_add(1, Ordering::Relaxed);
+        Self { mse }
+    }
+}
+
+impl Drop for MseExtensionBridge {
+    fn drop(&mut self) {
+        LIVE_EXT_BRIDGE.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl IMFMediaEngineExtension_Impl for MseExtensionBridge_Impl {
@@ -216,6 +292,7 @@ impl IMFMediaEngineExtension_Impl for MseExtensionBridge_Impl {
         };
         let obj = self
             .mse
+            .0
             .lock()
             .ok()
             .and_then(|g| g.clone())
@@ -264,11 +341,8 @@ pub fn probe_codec_matrix_headless() -> Result<Vec<CodecProbeRow>, String> {
         let (tx, _rx) = mpsc::channel();
         let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
 
-        let mse_notify: IMFMediaSourceExtensionNotify = MseSourceNotify {
-            tx: tx.clone(),
-            wakeup: Arc::clone(&noop),
-        }
-        .into();
+        let mse_notify: IMFMediaSourceExtensionNotify =
+            MseSourceNotify::new(tx.clone(), Arc::clone(&noop)).into();
         let mut mse_attrs_opt: Option<IMFAttributes> = None;
         // SAFETY: `MFCreateAttributes` (`mfplat.dll`, Vista+).
         unsafe {
@@ -286,7 +360,7 @@ pub fn probe_codec_matrix_headless() -> Result<Vec<CodecProbeRow>, String> {
                 .map_err(|e| format!("CreateMediaSourceExtension: {e}"))?
         };
 
-        let me_notify: IMFMediaEngineNotify = MseEngineNotify { tx, wakeup: noop }.into();
+        let me_notify: IMFMediaEngineNotify = MseEngineNotify::new(tx, noop).into();
         let mut me_attrs_opt: Option<IMFAttributes> = None;
         // SAFETY: `MFCreateAttributes` для `IMFMediaEngine`; на Windows 8.1 обязателен `VIDEO_OUTPUT_FORMAT`.
         unsafe {
@@ -351,6 +425,41 @@ fn query_codec_matrix(
     rows
 }
 
+/// Определяет поддерживаемые кодеки на текущей ОС через `IMFMediaSourceExtension::IsTypeSupported`.
+/// H.264 всегда ставится первым (D-008); на Windows 8.1 обычно доступны только H.264 + AAC.
+pub fn codec_caps_from_rows(rows: &[CodecProbeRow]) -> yt_core::extract::CodecCaps {
+    use yt_core::extract::{Codec, CodecCaps};
+
+    let has = |prefix: &str| {
+        rows.iter()
+            .any(|r| r.id.starts_with(prefix) && r.mse_supported)
+    };
+    let mut video = Vec::new();
+    if has("avc1") {
+        video.push(Codec::H264);
+    }
+    if has("vp9") {
+        video.push(Codec::Vp9);
+    }
+    if has("av01") {
+        video.push(Codec::Av1);
+    }
+    if video.is_empty() {
+        video.push(Codec::H264);
+    }
+    CodecCaps {
+        video,
+        opus_audio: has("opus"),
+    }
+}
+
+/// Автономно определяет `CodecCaps` машины; при любой ошибке возвращает безопасный минимум 8.1 (H.264 + AAC).
+pub fn detect_codec_caps_headless() -> yt_core::extract::CodecCaps {
+    probe_codec_matrix_headless()
+        .map(|rows| codec_caps_from_rows(&rows))
+        .unwrap_or_default()
+}
+
 /// Плеер DASH (раздельные видео и аудио потоки) на базе `IMFMediaEngine` + `IMFMediaSourceExtension`.
 ///
 /// Порядок полей критичен для `Drop`: сначала освобождаются SourceBuffer, MSE, Engine, DXGI Manager,
@@ -358,6 +467,7 @@ fn query_codec_matrix(
 pub struct MseMediaEnginePlayer {
     video_buffer: Option<IMFSourceBuffer>,
     audio_buffer: Option<IMFSourceBuffer>,
+    bridge_mse: Arc<BridgeMseSlot>,
     mse: IMFMediaSourceExtension,
     engine_ex: IMFMediaEngineEx,
     engine: IMFMediaEngine,
@@ -375,29 +485,23 @@ impl MseMediaEnginePlayer {
         on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(Self, Receiver<MseEvent>), String> {
         let mf_guard = MfGuard::startup()?;
+        let (dxgi_manager, _) = create_dxgi_device_manager(d3d_device)?;
+        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup)
+    }
 
-        if let Ok(mt) = d3d_device.cast::<ID3D10Multithread>() {
-            // SAFETY: потокобезопасность D3D11-устройства для фоновых потоков Media Foundation.
-            unsafe {
-                let _ = mt.SetMultithreadProtected(true);
-            }
-        }
+    pub(crate) fn new_shared(
+        dxgi_manager: IMFDXGIDeviceManager,
+        on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, Receiver<MseEvent>), String> {
+        let mf_guard = MfGuard::startup()?;
+        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup)
+    }
 
-        let mut reset_token: u32 = 0;
-        let mut dxgi_manager_opt: Option<IMFDXGIDeviceManager> = None;
-        // SAFETY: `MFCreateDXGIDeviceManager` (Windows 8+).
-        unsafe {
-            MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_manager_opt)
-                .map_err(|e| format!("MFCreateDXGIDeviceManager failed: {e}"))?;
-        }
-        let dxgi_manager = dxgi_manager_opt.ok_or("MFCreateDXGIDeviceManager returned null")?;
-        // SAFETY: привязываем D3D11-устройство к DXGI Device Manager.
-        unsafe {
-            dxgi_manager
-                .ResetDevice(d3d_device, reset_token)
-                .map_err(|e| format!("IMFDXGIDeviceManager::ResetDevice failed: {e}"))?;
-        }
-
+    fn create_with_dxgi_manager(
+        dxgi_manager: IMFDXGIDeviceManager,
+        mf_guard: MfGuard,
+        on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, Receiver<MseEvent>), String> {
         let (tx, rx) = mpsc::channel();
 
         // SAFETY: `CLSID_MFMediaEngineClassFactory` (Windows 8+) + `IMFMediaEngineClassFactoryEx` (Windows 8.1+).
@@ -409,11 +513,8 @@ impl MseMediaEnginePlayer {
             .cast()
             .map_err(|e| format!("QueryInterface(IMFMediaEngineClassFactoryEx) failed: {e}"))?;
 
-        let mse_notify: IMFMediaSourceExtensionNotify = MseSourceNotify {
-            tx: tx.clone(),
-            wakeup: Arc::clone(&on_event_wakeup),
-        }
-        .into();
+        let mse_notify: IMFMediaSourceExtensionNotify =
+            MseSourceNotify::new(tx.clone(), Arc::clone(&on_event_wakeup)).into();
 
         let mut mse_attrs_opt: Option<IMFAttributes> = None;
         // SAFETY: `MFCreateAttributes` (`mfplat.dll`).
@@ -435,16 +536,12 @@ impl MseMediaEnginePlayer {
         let mse_unk: IUnknown = mse
             .cast()
             .map_err(|e| format!("QueryInterface(IUnknown from MSE) failed: {e}"))?;
-        let ext_bridge: IMFMediaEngineExtension = MseExtensionBridge {
-            mse: Mutex::new(Some(mse_unk)),
-        }
-        .into();
+        let bridge_mse = Arc::new(BridgeMseSlot(Mutex::new(Some(mse_unk))));
+        let ext_bridge: IMFMediaEngineExtension =
+            MseExtensionBridge::new(Arc::clone(&bridge_mse)).into();
 
-        let me_notify: IMFMediaEngineNotify = MseEngineNotify {
-            tx: tx.clone(),
-            wakeup: Arc::clone(&on_event_wakeup),
-        }
-        .into();
+        let me_notify: IMFMediaEngineNotify =
+            MseEngineNotify::new(tx.clone(), Arc::clone(&on_event_wakeup)).into();
 
         let mut attrs_opt: Option<IMFAttributes> = None;
         // SAFETY: `MFCreateAttributes` (`mfplat.dll`).
@@ -495,6 +592,7 @@ impl MseMediaEnginePlayer {
             Self {
                 video_buffer: None,
                 audio_buffer: None,
+                bridge_mse,
                 mse,
                 engine_ex,
                 engine,
@@ -549,12 +647,8 @@ impl MseMediaEnginePlayer {
 
     /// Создаёт `IMFSourceBuffer` для видео или аудио после события `OnSourceOpen`.
     pub fn add_source_buffer(&mut self, kind: TrackKind, mime: &str) -> Result<(), String> {
-        let notify: IMFSourceBufferNotify = MseBufferNotify {
-            kind,
-            tx: self.tx.clone(),
-            wakeup: Arc::clone(&self.wakeup),
-        }
-        .into();
+        let notify: IMFSourceBufferNotify =
+            MseBufferNotify::new(kind, self.tx.clone(), Arc::clone(&self.wakeup)).into();
         let bstr = BSTR::from(mime);
         // SAFETY: `AddSourceBuffer` вызывается после `OnSourceOpen` (Windows 8.1+).
         let sb = unsafe {
@@ -707,6 +801,44 @@ impl MseMediaEnginePlayer {
         }
     }
 
+    pub fn set_volume(&self, volume: f64) -> Result<(), String> {
+        let v = volume.clamp(0.0, 1.0);
+        // SAFETY: `IMFMediaEngine::SetVolume` доступен с Windows 8.
+        unsafe {
+            self.engine
+                .SetVolume(v)
+                .map_err(|e| format!("IMFMediaEngine::SetVolume({v:.2}) failed: {e}"))
+        }
+    }
+
+    pub fn volume(&self) -> f64 {
+        // SAFETY: `IMFMediaEngine::GetVolume` доступен с Windows 8.
+        unsafe { self.engine.GetVolume().clamp(0.0, 1.0) }
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<(), String> {
+        // SAFETY: `IMFMediaEngine::SetMuted` доступен с Windows 8.
+        unsafe {
+            self.engine
+                .SetMuted(muted)
+                .map_err(|e| format!("IMFMediaEngine::SetMuted({muted}) failed: {e}"))
+        }
+    }
+
+    pub fn set_auto_play(&self, auto_play: bool) -> Result<(), String> {
+        // SAFETY: `IMFMediaEngine::SetAutoPlay` доступен с Windows 8.
+        unsafe {
+            self.engine
+                .SetAutoPlay(auto_play)
+                .map_err(|e| format!("IMFMediaEngine::SetAutoPlay({auto_play}) failed: {e}"))
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        // SAFETY: `IMFMediaEngine::GetMuted` доступен с Windows 8.
+        unsafe { self.engine.GetMuted().as_bool() }
+    }
+
     pub fn update_video_rect(&self, width: u32, height: u32) -> Result<(), String> {
         let dst = RECT {
             left: 0,
@@ -799,10 +931,26 @@ impl MseMediaEnginePlayer {
     pub fn shutdown(&mut self) {
         if !self.is_shutdown {
             self.is_shutdown = true;
-            self.video_buffer = None;
-            self.audio_buffer = None;
-            // SAFETY: останавливаем `IMFMediaEngine` до освобождения D3D11/DComp и `MFShutdown`.
-            let _ = unsafe { self.engine.Shutdown() };
+            // Разрываем возможный цикл COM-ссылок `MediaEngine -> MseExtensionBridge -> MSE`.
+            if let Ok(mut guard) = self.bridge_mse.0.lock() {
+                *guard = None;
+            }
+            // SAFETY: останавливаем движок, сбрасываем и удаляем буферы до освобождения COM и `MFShutdown`.
+            unsafe {
+                let _ = self.engine.Pause();
+                if let Some(sb) = self.video_buffer.take() {
+                    let _ = sb.Abort();
+                    let _ = self.mse.RemoveSourceBuffer(&sb);
+                }
+                if let Some(sb) = self.audio_buffer.take() {
+                    let _ = sb.Abort();
+                    let _ = self.mse.RemoveSourceBuffer(&sb);
+                }
+                if let Ok(sd) = self.mse.cast::<IMFShutdown>() {
+                    let _ = sd.Shutdown();
+                }
+                let _ = self.engine.Shutdown();
+            }
         }
     }
 }

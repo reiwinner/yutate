@@ -1520,6 +1520,7 @@ impl PlayerCallbacks for DashPlayerController {
                 self.perform_seek(cur + SEEK_STEP_SECS);
                 self.pump_tracks();
             }
+            PlayerKey::Quality => {}
         }
         self.update_hud(host, false);
     }

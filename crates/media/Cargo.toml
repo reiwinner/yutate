@@ -6,11 +6,15 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+yt-core = { path = "../yt-core" }
+reqwest = { workspace = true }
+tokio = { workspace = true }
 windows = { workspace = true, features = [
     "implement",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D10",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",

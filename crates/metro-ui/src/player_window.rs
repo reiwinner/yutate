@@ -38,7 +38,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_Q, VK_RIGHT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
@@ -84,6 +84,7 @@ pub enum PlayerKey {
     Space,
     Left,
     Right,
+    Quality,
 }
 
 /// Обратные вызовы приложения (все выполняются строго на UI-потоке).
@@ -368,16 +369,26 @@ impl PlayerHost {
         Ok(())
     }
 
+    /// Отвязывает видеоповерхность DirectComposition и освобождает ссылку на swapchain.
+    pub fn clear_video_surface(&mut self) {
+        self.video_surface = None;
+        // SAFETY: отвязываем содержимое от валидного визуала DirectComposition.
+        unsafe {
+            let _ = self.video_visual.SetContent(None);
+            let _ = self.dcomp_device.Commit();
+        }
+    }
+
     /// Обновляет текст HUD и перерисовывает оверлей.
     pub fn set_hud(&mut self, hud: PlayerHudState) {
         self.hud = hud;
         let _ = self.render_overlay();
     }
 
-    /// Запрашивает закрытие окна.
+    /// Запрашивает закрытие окна асинхронно (безопасно вызывать внутри `on_tick` / `on_key` без реентрантного `WM_DESTROY`).
     pub fn request_close(&self) {
-        // SAFETY: `self.hwnd` валиден на UI-потоке.
-        let _ = unsafe { DestroyWindow(self.hwnd) };
+        // SAFETY: `PostMessageW(WM_CLOSE)` потокобезопасен и не вызывает `player_wnd_proc` реентрантно.
+        let _ = unsafe { PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
@@ -829,6 +840,8 @@ unsafe extern "system" fn player_wnd_proc(
                 Some(PlayerKey::Left)
             } else if vk == VK_RIGHT.0 {
                 Some(PlayerKey::Right)
+            } else if vk == VK_Q.0 {
+                Some(PlayerKey::Quality)
             } else {
                 None
             };

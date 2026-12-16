@@ -168,6 +168,7 @@ pub fn classify_stderr(stderr: &str) -> ExtractErrorKind {
         ExtractErrorKind::GeoBlocked
     } else if s.contains("private video")
         || s.contains("video unavailable")
+        || s.contains("video is unavailable")
         || s.contains("has been removed")
         || s.contains("account associated with this video has been terminated")
         || s.contains("members-only")
@@ -403,6 +404,44 @@ impl Extractor {
             from_cache: false,
         })
     }
+
+    /// Принудительно запускает полную ступень (`Stage::Full` с QuickJS), чтобы получить
+    /// прогрессивный `itag 18` при отказе DASH/MSE на видео, ранее извлечённом через `visionos`.
+    pub fn extract_full(&self, video_id: &str) -> Result<Extracted, ExtractError> {
+        let started = Instant::now();
+        let caps = self.caps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+
+        let json = run_stage(&cfg, Stage::Full, video_id)?;
+        let streams =
+            parse_ytdlp_json(&json).map_err(|e| ExtractError::new(ExtractErrorKind::Other, e))?;
+        if !streams.is_playable(&caps) {
+            return Err(ExtractError::new(
+                ExtractErrorKind::NoPlayableFormats,
+                format!(
+                    "video={} audio={} muxed={}",
+                    streams.video.len(),
+                    streams.audio.len(),
+                    streams.muxed.len()
+                ),
+            ));
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            let now = now_unix();
+            cache.retain(|_, p| p.is_fresh(now, FRESH_MARGIN_SECS));
+            if cache.len() >= MAX_CACHE_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(video_id.to_string(), streams.clone());
+        Ok(Extracted {
+            streams,
+            stage: Stage::Full,
+            elapsed: started.elapsed(),
+            from_cache: false,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -463,6 +502,10 @@ mod tests {
         );
         assert_eq!(
             classify_stderr("ERROR: [youtube] x: Private video"),
+            ExtractErrorKind::Unavailable
+        );
+        assert_eq!(
+            classify_stderr("ERROR: [youtube] aaaaaaaaaaa: This video is unavailable"),
             ExtractErrorKind::Unavailable
         );
         assert_eq!(

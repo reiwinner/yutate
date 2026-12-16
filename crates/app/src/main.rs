@@ -4,6 +4,7 @@ mod cli_tools;
 mod hub_demo;
 mod l10n;
 mod net_probe;
+mod player_component;
 mod player_dash;
 mod player_file;
 mod services;
@@ -18,6 +19,7 @@ use metro_ui::{
     run_hello_window, run_hub_window, run_shell, AccentColor, HelloWindowConfig, HubOverlayLabels,
     HubWindowConfig, MemorySnapshot, ShellConfig, ThemeMode, UiWakeHandle,
 };
+use player_component::{PlayIdArgs, RequestedQuality};
 use player_dash::DashPlayerArgs;
 use player_file::FilePlayerArgs;
 use shell_pages::{HomeStubOptions, HomeStubPage};
@@ -32,6 +34,13 @@ struct CliArgs {
     max_feature_level_9_3: bool,
     probe_net: bool,
     probe_codecs: bool,
+    play_id: Option<String>,
+    play_quality: Option<RequestedQuality>,
+    switch_quality_after: Option<(u32, RequestedQuality)>,
+    force_mse_fallback: bool,
+    reopen_cycles: Option<u32>,
+    ytdlp: Option<String>,
+    qjs: Option<String>,
     play_url: Option<String>,
     play_url_file: Option<PathBuf>,
     play_dash_json: Option<PathBuf>,
@@ -43,6 +52,13 @@ struct CliArgs {
     shell_selftest: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
+}
+
+fn parse_switch_quality_after(raw: &str) -> Option<(u32, RequestedQuality)> {
+    let (ms_s, q_s) = raw.split_once(':')?;
+    let ms = ms_s.parse::<u32>().ok()?;
+    let q = RequestedQuality::parse(q_s)?;
+    Some((ms, q))
 }
 
 fn parse_seek_after(raw: &str) -> Option<(u32, f64)> {
@@ -72,6 +88,37 @@ impl CliArgs {
                 "--probe-net" => args.probe_net = true,
                 "--probe-codecs" => args.probe_codecs = true,
                 "--probe-innertube" => args.probe_innertube = true,
+                "--play" => {
+                    if let Some(id) = it.next() {
+                        args.play_id = Some(id.as_ref().to_string());
+                    }
+                }
+                "--play-quality" => {
+                    if let Some(q) = it.next() {
+                        args.play_quality = RequestedQuality::parse(q.as_ref());
+                    }
+                }
+                "--switch-quality-after-ms" => {
+                    if let Some(v) = it.next() {
+                        args.switch_quality_after = parse_switch_quality_after(v.as_ref());
+                    }
+                }
+                "--force-mse-fallback" => args.force_mse_fallback = true,
+                "--reopen-cycles" => {
+                    if let Some(n) = it.next() {
+                        args.reopen_cycles = n.as_ref().parse::<u32>().ok().filter(|&v| v > 0);
+                    }
+                }
+                "--ytdlp" => {
+                    if let Some(p) = it.next() {
+                        args.ytdlp = Some(p.as_ref().to_string());
+                    }
+                }
+                "--qjs" => {
+                    if let Some(p) = it.next() {
+                        args.qjs = Some(p.as_ref().to_string());
+                    }
+                }
                 "--play-url" => {
                     if let Some(u) = it.next() {
                         args.play_url = Some(u.as_ref().to_string());
@@ -119,6 +166,18 @@ impl CliArgs {
                         args.play_dash_json = Some(PathBuf::from(p));
                     } else if let Some(v) = arg.strip_prefix("--seek-after-ms=") {
                         args.seek_after = parse_seek_after(v);
+                    } else if let Some(id) = arg.strip_prefix("--play=") {
+                        args.play_id = Some(id.to_string());
+                    } else if let Some(q) = arg.strip_prefix("--play-quality=") {
+                        args.play_quality = RequestedQuality::parse(q);
+                    } else if let Some(v) = arg.strip_prefix("--switch-quality-after-ms=") {
+                        args.switch_quality_after = parse_switch_quality_after(v);
+                    } else if let Some(n) = arg.strip_prefix("--reopen-cycles=") {
+                        args.reopen_cycles = n.parse::<u32>().ok().filter(|&v| v > 0);
+                    } else if let Some(p) = arg.strip_prefix("--ytdlp=") {
+                        args.ytdlp = Some(p.to_string());
+                    } else if let Some(p) = arg.strip_prefix("--qjs=") {
+                        args.qjs = Some(p.to_string());
                     }
                 }
             }
@@ -282,6 +341,45 @@ fn main() {
     match platform::enable_per_monitor_dpi() {
         Ok(()) => logger.log("dpi_awareness=per_monitor"),
         Err(e) => logger.log(&format!("dpi_awareness_error={e}")),
+    }
+
+    if let Some(play_spec) = cli.play_id.clone() {
+        let video_ids: Vec<String> = play_spec
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let res = player_component::run_play_id(
+            PlayIdArgs {
+                app_version: APP_VERSION,
+                video_ids,
+                ytdlp: cli.ytdlp.clone(),
+                qjs: cli.qjs.clone(),
+                initial_quality: cli
+                    .play_quality
+                    .clone()
+                    .unwrap_or(RequestedQuality::Height(720)),
+                switch_quality_after: cli.switch_quality_after.clone(),
+                force_mse_fallback: cli.force_mse_fallback,
+                reopen_cycles: cli.reopen_cycles,
+                width: DEFAULT_WIDTH,
+                height: DEFAULT_HEIGHT,
+                force_warp: cli.warp,
+                max_feature_level_9_3: cli.max_feature_level_9_3,
+                exit_after_ms: cli.exit_after_ms,
+                seek_after: cli.seek_after,
+            },
+            logger,
+        );
+        if let Err(e) = res {
+            let err_logger = SimpleLogger {
+                path: cli.log_file.or_else(default_log_path),
+            };
+            err_logger.log(&format!("error={e}"));
+            std::process::exit(1);
+        }
+        return;
     }
 
     if let Some(json_path) = cli.play_dash_json.clone() {
@@ -566,6 +664,11 @@ mod tests {
             "--max-feature-level=9_3",
             "--probe-net",
             "--probe-codecs",
+            "--play=YE7VzlLtp-4",
+            "--play-quality=720p",
+            "--switch-quality-after-ms=8000:360p",
+            "--force-mse-fallback",
+            "--reopen-cycles=10",
             "--play-url=https://example.com/v.mp4",
             "--play-dash-json=C:\\temp\\dash.json",
             "--seek-after-ms=6000:30",
@@ -582,6 +685,14 @@ mod tests {
         assert!(cli.max_feature_level_9_3);
         assert!(cli.probe_net);
         assert!(cli.probe_codecs);
+        assert_eq!(cli.play_id.as_deref(), Some("YE7VzlLtp-4"));
+        assert_eq!(cli.play_quality, Some(RequestedQuality::Height(720)));
+        assert_eq!(
+            cli.switch_quality_after,
+            Some((8000, RequestedQuality::Height(360)))
+        );
+        assert!(cli.force_mse_fallback);
+        assert_eq!(cli.reopen_cycles, Some(10));
         assert_eq!(cli.play_url.as_deref(), Some("https://example.com/v.mp4"));
         assert_eq!(
             cli.play_dash_json,
