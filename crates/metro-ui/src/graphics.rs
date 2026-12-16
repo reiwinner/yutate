@@ -301,8 +301,15 @@ impl TypographyCache {
         }
     }
 
-    pub(crate) fn measure_text(&self, text: &str, max_width: f32, style: TextStyle, wrap: bool) -> Size {
-        let Ok(layout) = self.create_layout(text, style, max_width, 4096.0, TextAlign::Leading, wrap)
+    pub(crate) fn measure_text(
+        &self,
+        text: &str,
+        max_width: f32,
+        style: TextStyle,
+        wrap: bool,
+    ) -> Size {
+        let Ok(layout) =
+            self.create_layout(text, style, max_width, 4096.0, TextAlign::Leading, wrap)
         else {
             return Size::default();
         };
@@ -322,7 +329,9 @@ fn create_dwrite_format(
     wrap: bool,
 ) -> Result<IDWriteTextFormat, String> {
     let (family, weight) = match style {
-        TextStyle::PageTitle | TextStyle::SectionTitle => (w!("Segoe UI"), DWRITE_FONT_WEIGHT_LIGHT),
+        TextStyle::PageTitle | TextStyle::SectionTitle => {
+            (w!("Segoe UI"), DWRITE_FONT_WEIGHT_LIGHT)
+        }
         TextStyle::BodyStrong | TextStyle::Badge => (w!("Segoe UI"), DWRITE_FONT_WEIGHT_SEMI_BOLD),
         TextStyle::Mono => (w!("Consolas"), DWRITE_FONT_WEIGHT_REGULAR),
         TextStyle::Subheading | TextStyle::Body | TextStyle::Small => {
@@ -624,13 +633,7 @@ impl GraphicsStack {
         unsafe {
             self.d2d_context.SetTarget(None);
             self.swap_chain
-                .ResizeBuffers(
-                    2,
-                    w,
-                    h,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_SWAP_CHAIN_FLAG(0),
-                )
+                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))
                 .map_err(|e| format!("IDXGISwapChain1::ResizeBuffers failed: {e}"))?;
         }
         self.phys_width = w;
@@ -837,9 +840,9 @@ impl GraphicsStack {
                     && stats.nextEstimatedFrameTime > stats.currentTime
                 {
                     let remain_ticks = stats.nextEstimatedFrameTime - stats.currentTime;
-                    let remain_us =
-                        ((remain_ticks as f64 / stats.timeFrequency as f64) * 1_000_000.0)
-                            .clamp(0.0, 20_000.0) as u64;
+                    let remain_us = ((remain_ticks as f64 / stats.timeFrequency as f64)
+                        * 1_000_000.0)
+                        .clamp(0.0, 20_000.0) as u64;
                     if remain_us > 1000 {
                         std::thread::sleep(std::time::Duration::from_micros(remain_us));
                     }
@@ -1442,7 +1445,9 @@ mod tests {
 
     #[test]
     fn recognizes_device_lost_hresults() {
-        assert!(is_device_lost_hresult(HRESULT(DXGI_ERROR_DEVICE_REMOVED_HR)));
+        assert!(is_device_lost_hresult(HRESULT(
+            DXGI_ERROR_DEVICE_REMOVED_HR
+        )));
         assert!(is_device_lost_hresult(HRESULT(DXGI_ERROR_DEVICE_RESET_HR)));
         assert!(is_device_lost_hresult(HRESULT(D2DERR_RECREATE_TARGET_HR)));
         assert!(!is_device_lost_hresult(HRESULT(0)));

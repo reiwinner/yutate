@@ -93,9 +93,8 @@ static GLOBAL_LOGGER: OnceLock<Mutex<LoggerInner>> = OnceLock::new();
 /// Если передан `explicit_mirror` (флаг `--log-file`), все записи дополнительно дублируются туда.
 pub fn init(explicit_mirror: Option<PathBuf>) -> PathBuf {
     let primary = paths::logs_dir().join("yutate.log");
-    let cell = GLOBAL_LOGGER.get_or_init(|| {
-        Mutex::new(LoggerInner::new(primary.clone(), explicit_mirror.clone()))
-    });
+    let cell = GLOBAL_LOGGER
+        .get_or_init(|| Mutex::new(LoggerInner::new(primary.clone(), explicit_mirror.clone())));
     if let Ok(mut guard) = cell.lock() {
         if explicit_mirror.is_some() && guard.mirror_path != explicit_mirror {
             if let Some(mp) = &explicit_mirror {

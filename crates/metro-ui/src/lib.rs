@@ -21,8 +21,8 @@ pub use hub::{
     HubWindowConfig, MemorySnapshot, UiWakeHandle, TILE_THUMB_HEIGHT, TILE_THUMB_WIDTH,
 };
 pub use images::{
-    build_shared_http_client, normalize_avatar_url, youtube_thumb_url, ImageCache,
-    ImageCacheStats, ImageKey, DISK_CACHE_MAX_BYTES, MEMORY_CACHE_MAX_BYTES,
+    build_shared_http_client, normalize_avatar_url, youtube_thumb_url, ImageCache, ImageCacheStats,
+    ImageKey, DISK_CACHE_MAX_BYTES, MEMORY_CACHE_MAX_BYTES,
 };
 pub use input::{InputEvent, Key, Modifiers, PointerButton, PointerKind};
 pub use l10n::{strings, Lang, Strings};

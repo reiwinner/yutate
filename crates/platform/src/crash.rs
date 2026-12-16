@@ -16,7 +16,9 @@ use windows::Win32::System::Diagnostics::Debug::{
     SetUnhandledExceptionFilter, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+};
 
 use crate::{logging, paths};
 
@@ -171,7 +173,8 @@ mod tests {
 
     #[test]
     fn writes_valid_minidump_via_dynamic_dbghelp() {
-        let tmp = std::env::temp_dir().join(format!("yutate-test-crash-{}.dmp", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("yutate-test-crash-{}.dmp", std::process::id()));
         let _ = fs::remove_file(&tmp);
         write_minidump_to_path(&tmp, std::ptr::null()).expect("MiniDumpWriteDump");
         let bytes = fs::read(&tmp).expect("read dump");

@@ -338,10 +338,10 @@ pub fn detect_embedded_filters() -> EmbeddedFiltersInfo {
         "Start",
     ) {
         info.uwf_installed = true;
-        let current_key = r"SYSTEM\CurrentControlSet\Services\uwfvol\Parameters\Static\CurrentSettings";
-        let filter_enabled = reg_read_dword(HKEY_LOCAL_MACHINE, current_key, "FilterEnabled")
-            .unwrap_or(0)
-            != 0;
+        let current_key =
+            r"SYSTEM\CurrentControlSet\Services\uwfvol\Parameters\Static\CurrentSettings";
+        let filter_enabled =
+            reg_read_dword(HKEY_LOCAL_MACHINE, current_key, "FilterEnabled").unwrap_or(0) != 0;
         // Start == 0/1/2/3 (не SERVICE_DISABLED = 4) + FilterEnabled == 1.
         info.uwf_enabled = start != 4 && filter_enabled;
 
@@ -389,15 +389,7 @@ fn reg_read_sz(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
 
     // SAFETY: `RegOpenKeyExW` / `RegQueryValueExW` / `RegCloseKey` — стандартные API `advapi32.dll` (Windows 2000+).
     unsafe {
-        if RegOpenKeyExW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
+        if RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
             return None;
         }
         let mut kind = REG_VALUE_TYPE(0);
@@ -445,15 +437,7 @@ fn reg_read_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
 
     // SAFETY: `RegOpenKeyExW` / `RegQueryValueExW` / `RegCloseKey` из `advapi32.dll`.
     unsafe {
-        if RegOpenKeyExW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
+        if RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
             return None;
         }
         let mut kind = REG_VALUE_TYPE(0);
@@ -483,15 +467,7 @@ fn reg_enum_subkeys(root: HKEY, subkey: &str) -> Vec<String> {
 
     // SAFETY: `RegOpenKeyExW` / `RegEnumKeyExW` / `RegCloseKey` из `advapi32.dll`.
     unsafe {
-        if RegOpenKeyExW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
+        if RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
             return names;
         }
         let mut idx = 0u32;
@@ -526,14 +502,8 @@ fn query_free_space_mib(path: &Path) -> Option<u64> {
     let wide = to_wide_null(&path.to_string_lossy());
     let mut free_avail: u64 = 0;
     // SAFETY: `GetDiskFreeSpaceExW` — стандартный API `kernel32.dll` (Windows 2000+).
-    let res = unsafe {
-        GetDiskFreeSpaceExW(
-            PCWSTR(wide.as_ptr()),
-            Some(&mut free_avail),
-            None,
-            None,
-        )
-    };
+    let res =
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free_avail), None, None) };
     if res.is_ok() {
         Some(free_avail / (1024 * 1024))
     } else {

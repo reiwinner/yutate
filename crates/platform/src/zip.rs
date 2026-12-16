@@ -36,8 +36,8 @@ impl<W: Write> ZipWriter<W> {
     pub fn add_file(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
         let norm_name = name.replace('\\', "/");
         let name_bytes = norm_name.into_bytes();
-        let name_len = u16::try_from(name_bytes.len())
-            .map_err(|_| "zip entry name too long".to_string())?;
+        let name_len =
+            u16::try_from(name_bytes.len()).map_err(|_| "zip entry name too long".to_string())?;
         let data_len =
             u32::try_from(data.len()).map_err(|_| "zip entry exceeds 4 GiB limit".to_string())?;
         let crc = crc32_ieee(data);
@@ -73,8 +73,8 @@ impl<W: Write> ZipWriter<W> {
     /// Записывает Central Directory и End of Central Directory record.
     pub fn finish(mut self) -> Result<W, String> {
         let cd_start = self.offset;
-        let entry_count = u16::try_from(self.entries.len())
-            .map_err(|_| "too many zip entries".to_string())?;
+        let entry_count =
+            u16::try_from(self.entries.len()).map_err(|_| "too many zip entries".to_string())?;
 
         // Собираем метаданные перед записью, чтобы не держать заимствование `self.entries`.
         let entries = std::mem::take(&mut self.entries);

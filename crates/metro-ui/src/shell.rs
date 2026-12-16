@@ -41,9 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::graphics::{is_device_lost_error_text, GraphicsStack};
 use crate::images::{build_shared_http_client, ImageCache, ImageCacheStats};
-use crate::input::{
-    query_ime_composition, InputEvent, Key, Modifiers, PointerButton, PointerKind,
-};
+use crate::input::{query_ime_composition, InputEvent, Key, Modifiers, PointerButton, PointerKind};
 use crate::l10n::{self, Lang};
 use crate::page::{
     AppMessage, CommandAction, Page, PageContext, ShellOp, UiMessageSender, WM_APP_SHELL_MESSAGE,
@@ -299,8 +297,10 @@ impl ShellState {
             1,
         )?;
 
-        // На WARP автоматически включаем «Меньше анимации» (docs/DESIGN.md).
-        if config.reduced_motion.is_none() && gfx.driver == "WARP" {
+        // На WARP и Microsoft Basic Render Driver автоматически включаем «Меньше анимации» (docs/DESIGN.md).
+        if config.reduced_motion.is_none()
+            && (gfx.driver == "WARP" || gfx.adapter_name.contains("Basic Render"))
+        {
             theme.reduced_motion = true;
         }
 
@@ -385,12 +385,8 @@ impl ShellState {
     }
 
     fn header_height(&self) -> f32 {
-        let shows_header = !self.is_fullscreen
-            && self
-                .pages
-                .last()
-                .map(|p| p.shows_header())
-                .unwrap_or(true);
+        let shows_header =
+            !self.is_fullscreen && self.pages.last().map(|p| p.shows_header()).unwrap_or(true);
         if !shows_header {
             return 0.0;
         }
@@ -778,7 +774,9 @@ impl ShellState {
     }
 
     fn handle_device_lost(&mut self, reason: &str) -> Result<(), String> {
-        platform::logging::warn(&format!("graphics device lost ({reason}), attempting recovery"));
+        platform::logging::warn(&format!(
+            "graphics device lost ({reason}), attempting recovery"
+        ));
         let next_gen = self.gfx.generation.wrapping_add(1);
         let (phys_w, phys_h) = get_client_size(self.hwnd);
         let dpi = self.gfx.dpi;
@@ -1065,9 +1063,7 @@ impl ShellState {
 
     fn tick_and_render(&mut self) -> Result<(), String> {
         let now = Instant::now();
-        let dt_sec = now
-            .saturating_duration_since(self.last_tick)
-            .as_secs_f64();
+        let dt_sec = now.saturating_duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let dt_f32 = (dt_sec as f32).clamp(0.0, 0.05);
 
@@ -1174,139 +1170,140 @@ impl ShellState {
         let hovered_cmd = self.hovered_cmd_idx;
         let toast_text = self.toast_text.clone();
 
-        let render_res = self
-            .gfx
-            .render_ui_overlay(&theme, &self.images, |rctx| {
-                let win = rctx.size();
+        let render_res = self.gfx.render_ui_overlay(&theme, &self.images, |rctx| {
+            let win = rctx.size();
 
-                // 1. Контент активной страницы (в локальных координатах под шапкой, с анимацией входа 8.1).
-                let content_bounds = Rect::new(0.0, hdr_h, win.width, (win.height - hdr_h).max(1.0));
-                rctx.push_clip(content_bounds);
-                rctx.push_translation(0.0, hdr_h + slide_y_dip);
-                if page_opacity < 0.999 {
-                    rctx.push_opacity_layer(
-                        Rect::new(0.0, 0.0, win.width, content_bounds.height),
-                        page_opacity,
-                    );
-                }
-                page.render(rctx);
-                if page_opacity < 0.999 {
-                    rctx.pop_opacity_layer();
-                }
-                rctx.pop_transform();
-                rctx.pop_clip();
+            // 1. Контент активной страницы (в локальных координатах под шапкой, с анимацией входа 8.1).
+            let content_bounds = Rect::new(0.0, hdr_h, win.width, (win.height - hdr_h).max(1.0));
+            rctx.push_clip(content_bounds);
+            rctx.push_translation(0.0, hdr_h + slide_y_dip);
+            if page_opacity < 0.999 {
+                rctx.push_opacity_layer(
+                    Rect::new(0.0, 0.0, win.width, content_bounds.height),
+                    page_opacity,
+                );
+            }
+            page.render(rctx);
+            if page_opacity < 0.999 {
+                rctx.pop_opacity_layer();
+            }
+            rctx.pop_transform();
+            rctx.pop_clip();
 
-                // 2. Шапка оболочки (акцентная полоска, предупреждение UWF при необходимости, «Назад», заголовок, кнопки окна).
-                if hdr_h > 0.0 {
-                    // Верхняя акцентная полоска.
-                    rctx.fill_rect(Rect::new(0.0, 0.0, win.width, 3.0), theme.accent);
+            // 2. Шапка оболочки (акцентная полоска, предупреждение UWF при необходимости, «Назад», заголовок, кнопки окна).
+            if hdr_h > 0.0 {
+                // Верхняя акцентная полоска.
+                rctx.fill_rect(Rect::new(0.0, 0.0, win.width, 3.0), theme.accent);
 
-                    let mut header_top = 3.0;
-                    if uwf_enabled {
-                        rctx.fill_rect(
-                            Rect::new(0.0, header_top, win.width, UWF_BANNER_HEIGHT_DIP),
-                            theme.warning_bg,
-                        );
-                        rctx.draw_text(
-                            strings.uwf_warning,
-                            Rect::new(24.0, header_top + 6.0, (win.width - 48.0).max(100.0), 20.0),
-                            TextStyle::Small,
-                            Color::WHITE,
-                            TextAlign::Leading,
-                            false,
-                        );
-                        header_top += UWF_BANNER_HEIGHT_DIP;
-                    }
-
-                    if can_go_back {
-                        self.back_btn.render(rctx);
-                    }
-
-                    // Заголовок страницы (Segoe UI Light 42pt, левое поле 120 px по docs/DESIGN.md).
-                    let title_max_w = (win.width - 120.0 - 210.0).max(160.0);
-                    rctx.draw_text(
-                        &page_title,
-                        Rect::new(120.0, header_top + 10.0, title_max_w, 68.0),
-                        TextStyle::PageTitle,
-                        theme.text_primary,
-                        TextAlign::Leading,
-                        false,
-                    );
-
-                    // Кнопки управления окном и «…» справа сверху.
-                    self.more_btn.render(rctx);
-                    self.min_btn.render(rctx);
-                    self.fs_btn.render(rctx);
-                    self.close_btn.render(rctx);
-                }
-
-                // 3. Нижняя панель команд (Windows 8.1 AppBar).
-                if command_bar_open {
-                    let bar_y = (win.height - COMMAND_BAR_HEIGHT_DIP).max(0.0);
+                let mut header_top = 3.0;
+                if uwf_enabled {
                     rctx.fill_rect(
-                        Rect::new(0.0, bar_y, win.width, COMMAND_BAR_HEIGHT_DIP),
-                        theme.command_bar_bg,
+                        Rect::new(0.0, header_top, win.width, UWF_BANNER_HEIGHT_DIP),
+                        theme.warning_bg,
                     );
-                    rctx.fill_rect(Rect::new(0.0, bar_y, win.width, 2.0), theme.accent);
-
-                    for (idx, item) in self.command_items.iter().enumerate() {
-                        let is_hov = hovered_cmd == Some(idx);
-                        if is_hov {
-                            rctx.fill_rect(item.rect, Color::WHITE.with_alpha(0.12));
-                        }
-                        let circle_center = Point::new(
-                            item.rect.x + item.rect.width * 0.5,
-                            item.rect.y + 26.0,
-                        );
-                        rctx.stroke_circle(
-                            circle_center,
-                            20.0,
-                            if is_hov { theme.accent } else { Color::WHITE },
-                            2.0,
-                        );
-                        rctx.draw_text(
-                            &item.glyph,
-                            Rect::new(circle_center.x - 20.0, circle_center.y - 10.0, 40.0, 20.0),
-                            TextStyle::Small,
-                            Color::WHITE,
-                            TextAlign::Center,
-                            false,
-                        );
-                        rctx.draw_text(
-                            &item.label,
-                            Rect::new(item.rect.x + 4.0, item.rect.y + 52.0, item.rect.width - 8.0, 22.0),
-                            TextStyle::Small,
-                            Color::WHITE,
-                            TextAlign::Center,
-                            false,
-                        );
-                    }
-                }
-
-                // 4. Всплывающее уведомление (toast).
-                if let Some(ref toast) = toast_text {
-                    let tw = (win.width * 0.55).clamp(280.0, 620.0);
-                    let th = 44.0;
-                    let ty = if command_bar_open {
-                        (win.height - COMMAND_BAR_HEIGHT_DIP - th - 16.0).max(16.0)
-                    } else {
-                        (win.height - th - 24.0).max(16.0)
-                    };
-                    let tx = (win.width - tw) * 0.5;
-                    let rect = Rect::new(tx, ty, tw, th);
-                    rctx.fill_rect(rect, theme.command_bar_bg.with_alpha(0.95));
-                    rctx.fill_rect(Rect::new(tx, ty, 4.0, th), theme.accent);
-                    rctx.stroke_rect(rect, theme.border, 1.0);
                     rctx.draw_text(
-                        toast,
-                        Rect::new(tx + 16.0, ty + 12.0, tw - 28.0, 22.0),
-                        TextStyle::Body,
+                        strings.uwf_warning,
+                        Rect::new(24.0, header_top + 6.0, (win.width - 48.0).max(100.0), 20.0),
+                        TextStyle::Small,
                         Color::WHITE,
                         TextAlign::Leading,
                         false,
                     );
+                    header_top += UWF_BANNER_HEIGHT_DIP;
                 }
-            });
+
+                if can_go_back {
+                    self.back_btn.render(rctx);
+                }
+
+                // Заголовок страницы (Segoe UI Light 42pt, левое поле 120 px по docs/DESIGN.md).
+                let title_max_w = (win.width - 120.0 - 210.0).max(160.0);
+                rctx.draw_text(
+                    &page_title,
+                    Rect::new(120.0, header_top + 10.0, title_max_w, 68.0),
+                    TextStyle::PageTitle,
+                    theme.text_primary,
+                    TextAlign::Leading,
+                    false,
+                );
+
+                // Кнопки управления окном и «…» справа сверху.
+                self.more_btn.render(rctx);
+                self.min_btn.render(rctx);
+                self.fs_btn.render(rctx);
+                self.close_btn.render(rctx);
+            }
+
+            // 3. Нижняя панель команд (Windows 8.1 AppBar).
+            if command_bar_open {
+                let bar_y = (win.height - COMMAND_BAR_HEIGHT_DIP).max(0.0);
+                rctx.fill_rect(
+                    Rect::new(0.0, bar_y, win.width, COMMAND_BAR_HEIGHT_DIP),
+                    theme.command_bar_bg,
+                );
+                rctx.fill_rect(Rect::new(0.0, bar_y, win.width, 2.0), theme.accent);
+
+                for (idx, item) in self.command_items.iter().enumerate() {
+                    let is_hov = hovered_cmd == Some(idx);
+                    if is_hov {
+                        rctx.fill_rect(item.rect, Color::WHITE.with_alpha(0.12));
+                    }
+                    let circle_center =
+                        Point::new(item.rect.x + item.rect.width * 0.5, item.rect.y + 26.0);
+                    rctx.stroke_circle(
+                        circle_center,
+                        20.0,
+                        if is_hov { theme.accent } else { Color::WHITE },
+                        2.0,
+                    );
+                    rctx.draw_text(
+                        &item.glyph,
+                        Rect::new(circle_center.x - 20.0, circle_center.y - 10.0, 40.0, 20.0),
+                        TextStyle::Small,
+                        Color::WHITE,
+                        TextAlign::Center,
+                        false,
+                    );
+                    rctx.draw_text(
+                        &item.label,
+                        Rect::new(
+                            item.rect.x + 4.0,
+                            item.rect.y + 52.0,
+                            item.rect.width - 8.0,
+                            22.0,
+                        ),
+                        TextStyle::Small,
+                        Color::WHITE,
+                        TextAlign::Center,
+                        false,
+                    );
+                }
+            }
+
+            // 4. Всплывающее уведомление (toast).
+            if let Some(ref toast) = toast_text {
+                let tw = (win.width * 0.55).clamp(280.0, 620.0);
+                let th = 44.0;
+                let ty = if command_bar_open {
+                    (win.height - COMMAND_BAR_HEIGHT_DIP - th - 16.0).max(16.0)
+                } else {
+                    (win.height - th - 24.0).max(16.0)
+                };
+                let tx = (win.width - tw) * 0.5;
+                let rect = Rect::new(tx, ty, tw, th);
+                rctx.fill_rect(rect, theme.command_bar_bg.with_alpha(0.95));
+                rctx.fill_rect(Rect::new(tx, ty, 4.0, th), theme.accent);
+                rctx.stroke_rect(rect, theme.border, 1.0);
+                rctx.draw_text(
+                    toast,
+                    Rect::new(tx + 16.0, ty + 12.0, tw - 28.0, 22.0),
+                    TextStyle::Body,
+                    Color::WHITE,
+                    TextAlign::Leading,
+                    false,
+                );
+            }
+        });
 
         self.pages.push(page);
         render_res
@@ -2016,7 +2013,9 @@ unsafe extern "system" fn shell_wnd_proc(
                     }
                     let ch_opt = if (0xDC00..=0xDFFF).contains(&code_unit) {
                         st.pending_high_surrogate.take().and_then(|hi| {
-                            char::decode_utf16([hi, code_unit]).next().and_then(Result::ok)
+                            char::decode_utf16([hi, code_unit])
+                                .next()
+                                .and_then(Result::ok)
                         })
                     } else {
                         st.pending_high_surrogate = None;

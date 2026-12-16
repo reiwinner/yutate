@@ -196,7 +196,12 @@ impl HorizontalTileGrid {
     pub fn resident_chunk_count(&self) -> usize {
         self.visuals
             .as_ref()
-            .map(|v| v.slots.iter().filter(|s| s.assigned_chunk.is_some()).count())
+            .map(|v| {
+                v.slots
+                    .iter()
+                    .filter(|s| s.assigned_chunk.is_some())
+                    .count()
+            })
             .unwrap_or(0)
     }
 
@@ -619,46 +624,45 @@ impl HorizontalTileGrid {
                 continue;
             }
             // Ищем свободный слот либо переиспользуем самый далёкий от центра экрана слот.
-            let slot_idx = if let Some(free) =
-                tree.slots.iter().position(|s| s.assigned_chunk.is_none())
-            {
-                free
-            } else if tree.slots.len() < MAX_CHUNK_POOL {
-                let grid_h_dip =
-                    self.rows as f32 * TILE_HEIGHT + self.rows.saturating_sub(1) as f32 * TILE_GAP_Y;
-                let surf_w = (CHUNK_CONTENT_W * dpi_scale).round().max(1.0) as u32;
-                let surf_h = (grid_h_dip * dpi_scale).round().max(1.0) as u32;
-                let Ok(surface) = gfx.create_surface(surf_w, surf_h) else {
-                    break;
+            let slot_idx =
+                if let Some(free) = tree.slots.iter().position(|s| s.assigned_chunk.is_none()) {
+                    free
+                } else if tree.slots.len() < MAX_CHUNK_POOL {
+                    let grid_h_dip = self.rows as f32 * TILE_HEIGHT
+                        + self.rows.saturating_sub(1) as f32 * TILE_GAP_Y;
+                    let surf_w = (CHUNK_CONTENT_W * dpi_scale).round().max(1.0) as u32;
+                    let surf_h = (grid_h_dip * dpi_scale).round().max(1.0) as u32;
+                    let Ok(surface) = gfx.create_surface(surf_w, surf_h) else {
+                        break;
+                    };
+                    // SAFETY: создаём дочерний визуал для чанка и добавляем в `scroll_visual`.
+                    let Ok(visual) = (unsafe { gfx.dcomp_device.CreateVisual() }) else {
+                        break;
+                    };
+                    unsafe {
+                        let _ = visual.SetBitmapInterpolationMode(
+                            DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                        );
+                        let _ = visual.SetContent(&surface);
+                        let _ = tree.scroll_visual.AddVisual(&visual, false, None);
+                    }
+                    tree.slots.push(ChunkSlot {
+                        visual,
+                        surface,
+                        assigned_chunk: None,
+                    });
+                    tree.slots.len() - 1
+                } else {
+                    // Вытесняем слот, наиболее удалённый от текущей видимой области.
+                    let Some((far_idx, _)) = tree.slots.iter().enumerate().max_by_key(|(_, s)| {
+                        s.assigned_chunk
+                            .map(|c| c.abs_diff(center_chunk))
+                            .unwrap_or(usize::MAX)
+                    }) else {
+                        break;
+                    };
+                    far_idx
                 };
-                // SAFETY: создаём дочерний визуал для чанка и добавляем в `scroll_visual`.
-                let Ok(visual) = (unsafe { gfx.dcomp_device.CreateVisual() }) else {
-                    break;
-                };
-                unsafe {
-                    let _ = visual.SetBitmapInterpolationMode(
-                        DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                    );
-                    let _ = visual.SetContent(&surface);
-                    let _ = tree.scroll_visual.AddVisual(&visual, false, None);
-                }
-                tree.slots.push(ChunkSlot {
-                    visual,
-                    surface,
-                    assigned_chunk: None,
-                });
-                tree.slots.len() - 1
-            } else {
-                // Вытесняем слот, наиболее удалённый от текущей видимой области.
-                let Some((far_idx, _)) = tree.slots.iter().enumerate().max_by_key(|(_, s)| {
-                    s.assigned_chunk
-                        .map(|c| c.abs_diff(center_chunk))
-                        .unwrap_or(usize::MAX)
-                }) else {
-                    break;
-                };
-                far_idx
-            };
 
             let world_x_dip = self.left_padding + chunk_idx as f32 * CHUNK_PITCH_X;
             let slot = &mut tree.slots[slot_idx];
@@ -723,29 +727,34 @@ impl HorizontalTileGrid {
                         let row = local % self.rows;
                         let lx = col as f32 * COL_PITCH_X;
                         let ly = row as f32 * ROW_PITCH_Y;
-                        let update_rect = Rect::new(lx, ly, TILE_WIDTH, TILE_HEIGHT)
-                            .to_physical_rect(dpi_scale);
+                        let update_rect =
+                            Rect::new(lx, ly, TILE_WIDTH, TILE_HEIGHT).to_physical_rect(dpi_scale);
                         let tile = &self.items[tile_idx];
                         let hovered = self.hovered_idx == Some(tile_idx);
                         let pressed = self.pressed_idx == Some(tile_idx);
                         if gfx
-                            .draw_surface(&slot.surface, Some(&update_rect), gfx.dpi as f32, |d2d, brush, typo| {
-                                // SAFETY: контекст активен внутри `BeginDraw`/`EndDraw`.
-                                unsafe {
-                                    draw_tile_retained(
-                                        d2d,
-                                        brush,
-                                        typo,
-                                        &theme,
-                                        lx,
-                                        ly,
-                                        tile,
-                                        Some(&bmp),
-                                        hovered,
-                                        pressed,
-                                    );
-                                }
-                            })
+                            .draw_surface(
+                                &slot.surface,
+                                Some(&update_rect),
+                                gfx.dpi as f32,
+                                |d2d, brush, typo| {
+                                    // SAFETY: контекст активен внутри `BeginDraw`/`EndDraw`.
+                                    unsafe {
+                                        draw_tile_retained(
+                                            d2d,
+                                            brush,
+                                            typo,
+                                            &theme,
+                                            lx,
+                                            ly,
+                                            tile,
+                                            Some(&bmp),
+                                            hovered,
+                                            pressed,
+                                        );
+                                    }
+                                },
+                            )
                             .is_ok()
                         {
                             self.thumbnails_painted += 1;
@@ -984,10 +993,19 @@ mod tests {
 
         // Попадание в плитку 0 (col=0, row=0) и плитку 1 (col=0, row=1).
         assert_eq!(grid.hit_test(Point::new(140.0, 120.0)), Some(0));
-        assert_eq!(grid.hit_test(Point::new(140.0, 100.0 + ROW_PITCH_Y + 20.0)), Some(1));
+        assert_eq!(
+            grid.hit_test(Point::new(140.0, 100.0 + ROW_PITCH_Y + 20.0)),
+            Some(1)
+        );
         // Попадание в плитку 2 (col=1, row=0).
-        assert_eq!(grid.hit_test(Point::new(120.0 + COL_PITCH_X + 10.0, 120.0)), Some(2));
+        assert_eq!(
+            grid.hit_test(Point::new(120.0 + COL_PITCH_X + 10.0, 120.0)),
+            Some(2)
+        );
         // Попадание в зазор между колонками -> None.
-        assert_eq!(grid.hit_test(Point::new(120.0 + TILE_WIDTH + 10.0, 120.0)), None);
+        assert_eq!(
+            grid.hit_test(Point::new(120.0 + TILE_WIDTH + 10.0, 120.0)),
+            None
+        );
     }
 }

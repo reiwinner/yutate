@@ -439,7 +439,12 @@ impl TextInput {
 
             ctx.draw_text(
                 &display_text,
-                Rect::new(inner.x - scroll_x, text_y, inner.width + scroll_x + 40.0, 22.0),
+                Rect::new(
+                    inner.x - scroll_x,
+                    text_y,
+                    inner.width + scroll_x + 40.0,
+                    22.0,
+                ),
                 TextStyle::Body,
                 theme.text_primary,
                 TextAlign::Leading,

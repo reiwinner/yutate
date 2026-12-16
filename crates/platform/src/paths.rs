@@ -75,7 +75,12 @@ fn query_known_folder(folder_id: &GUID) -> Option<PathBuf> {
             let proc = GetProcAddress(module, s!("SHGetKnownFolderPath"))?;
             let func: ShGetKnownFolderPathFn = transmute(proc);
             let mut raw_path = PWSTR::null();
-            let hr = func(folder_id as *const GUID, 0, std::ptr::null_mut(), &mut raw_path);
+            let hr = func(
+                folder_id as *const GUID,
+                0,
+                std::ptr::null_mut(),
+                &mut raw_path,
+            );
             if hr != S_OK || raw_path.is_null() {
                 if !raw_path.is_null() {
                     CoTaskMemFree(Some(raw_path.0 as *const c_void));

@@ -101,7 +101,11 @@ pub(crate) unsafe fn draw_tile_retained(
         brush,
     );
 
-    let card_color = if hovered { theme.card_hover } else { theme.card };
+    let card_color = if hovered {
+        theme.card_hover
+    } else {
+        theme.card
+    };
     brush.SetColor(&card_color.to_d2d());
     ctx.FillRectangle(
         &D2D_RECT_F {

@@ -441,7 +441,9 @@ impl ImageCache {
                 return None;
             }
             inflight.insert(key.clone());
-            self.inner.in_flight_count.store(inflight.len(), Ordering::Relaxed);
+            self.inner
+                .in_flight_count
+                .store(inflight.len(), Ordering::Relaxed);
         }
 
         self.inner.job_queue.push(key);
@@ -696,7 +698,10 @@ mod tests {
         lru.insert(k3.clone(), mk_bmp(40));
 
         assert!(lru.get(&k1).is_some(), "recently touched k1 must stay");
-        assert!(lru.get(&k2).is_none(), "least recently used k2 must be evicted");
+        assert!(
+            lru.get(&k2).is_none(),
+            "least recently used k2 must be evicted"
+        );
         assert!(lru.get(&k3).is_some());
         assert_eq!(lru.total_bytes, 80);
     }

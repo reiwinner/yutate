@@ -45,8 +45,9 @@ pub fn enable_per_monitor_dpi() -> Result<(), String> {
         let module = LoadLibraryW(w!("shcore.dll"))
             .map_err(|e| format!("LoadLibraryW(shcore.dll) failed: {e}"))?;
         let res = (|| -> Result<(), String> {
-            let proc = GetProcAddress(module, s!("SetProcessDpiAwareness"))
-                .ok_or_else(|| "GetProcAddress(SetProcessDpiAwareness) returned null".to_string())?;
+            let proc = GetProcAddress(module, s!("SetProcessDpiAwareness")).ok_or_else(|| {
+                "GetProcAddress(SetProcessDpiAwareness) returned null".to_string()
+            })?;
             let func: SetProcessDpiAwarenessFn = transmute(proc);
             let hr = func(PROCESS_PER_MONITOR_DPI_AWARE);
             if hr == S_OK || hr == E_ACCESSDENIED {
@@ -109,8 +110,8 @@ pub fn is_tablet_slate_mode() -> bool {
     unsafe {
         let slate = GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0;
         let digitizer = GetSystemMetrics(SM_DIGITIZER);
-        let has_touch = (digitizer & (NID_INTEGRATED_TOUCH | NID_READY))
-            == (NID_INTEGRATED_TOUCH | NID_READY);
+        let has_touch =
+            (digitizer & (NID_INTEGRATED_TOUCH | NID_READY)) == (NID_INTEGRATED_TOUCH | NID_READY);
         slate && has_touch
     }
 }
@@ -164,7 +165,9 @@ fn find_tabtip_exe() -> Option<PathBuf> {
 // win10+: вызов `ITipInvocation::Toggle(hwnd)` через COM `CLSID_UIHostNoLaunch`; fallback: `TabTip.exe`.
 fn try_toggle_tip_invocation_win10(hwnd_raw: isize) -> bool {
     use windows::core::Interface;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_HANDLER, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CLSCTX_INPROC_HANDLER, CLSCTX_LOCAL_SERVER,
+    };
 
     // CLSID_UIHostNoLaunch = {4CE576FA-83DC-4F88-951C-9D0782B4E376}
     // IID_ITipInvocation   = {37C994E7-432B-4834-A2F7-DCE1F13B834B}

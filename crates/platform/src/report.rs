@@ -27,8 +27,12 @@ pub fn create_developer_report_in(
     gpu: GpuSnapshot,
     target_dir: &Path,
 ) -> Result<PathBuf, String> {
-    fs::create_dir_all(target_dir)
-        .map_err(|e| format!("failed to prepare report directory {}: {e}", target_dir.display()))?;
+    fs::create_dir_all(target_dir).map_err(|e| {
+        format!(
+            "failed to prepare report directory {}: {e}",
+            target_dir.display()
+        )
+    })?;
 
     let (ts, _) = paths::local_timestamp_parts();
     let zip_path = target_dir.join(format!("Yutate-report-{ts}.zip"));
@@ -41,8 +45,9 @@ pub fn create_developer_report_in(
 
     zw.add_file("system-info.txt", sysinfo_text.as_bytes())?;
 
-    // Упаковываем файлы логов с фильтрацией секретов и жёстким лимитом размера.
+    // Упаковываем файлы логов с фильтрацией секретов и жёстким лимитом размера (без дублирования имён в ZIP).
     let mut log_budget = MAX_REPORT_LOG_BYTES;
+    let mut used_names = std::collections::HashSet::new();
     let mut log_paths = logging::collect_log_files();
     if let Some(mirror) = logging::mirror_log_path() {
         if mirror.exists() && !log_paths.iter().any(|p| p == &mirror) {
@@ -68,7 +73,12 @@ pub fn create_developer_report_in(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "yutate.log".to_string());
-        zw.add_file(&format!("logs/{fname}"), clean.as_bytes())?;
+        let mut entry_name = format!("logs/{fname}");
+        if !used_names.insert(entry_name.clone()) {
+            entry_name = format!("logs/session-{fname}");
+            used_names.insert(entry_name.clone());
+        }
+        zw.add_file(&entry_name, clean.as_bytes())?;
         log_budget = log_budget.saturating_sub(clean.len());
     }
 
@@ -148,7 +158,10 @@ mod tests {
         let as_text = String::from_utf8_lossy(&bytes);
         assert!(as_text.contains("system-info.txt"));
         assert!(as_text.contains("Yutate Developer Report"));
-        assert!(!as_text.contains("secret999"), "secrets must never leak into report");
+        assert!(
+            !as_text.contains("secret999"),
+            "secrets must never leak into report"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

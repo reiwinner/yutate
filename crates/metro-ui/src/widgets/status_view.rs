@@ -66,10 +66,8 @@ impl StatusView {
         let text_x = self.bounds.x + (self.bounds.width - max_text_w) * 0.5;
 
         // Иконка в круге Metro.
-        let icon_center = crate::types::Point::new(
-            self.bounds.x + self.bounds.width * 0.5,
-            center_y - 96.0,
-        );
+        let icon_center =
+            crate::types::Point::new(self.bounds.x + self.bounds.width * 0.5, center_y - 96.0);
         ctx.stroke_circle(icon_center, 30.0, theme.border_strong, 2.0);
         ctx.draw_text(
             &self.icon_glyph,

@@ -234,7 +234,8 @@ pub fn write_clipboard_text(text: &str) -> bool {
 pub(crate) fn query_ime_composition(hwnd: HWND) -> Option<(String, usize)> {
     type ImmGetContextFn = unsafe extern "system" fn(HWND) -> isize;
     type ImmReleaseContextFn = unsafe extern "system" fn(HWND, isize) -> i32;
-    type ImmGetCompositionStringWFn = unsafe extern "system" fn(isize, u32, *mut c_void, u32) -> i32;
+    type ImmGetCompositionStringWFn =
+        unsafe extern "system" fn(isize, u32, *mut c_void, u32) -> i32;
 
     // SAFETY: динамически загружаем `imm32.dll`, получаем контекст IME для валидного `hwnd`,
     // читаем `GCS_COMPSTR` и `GCS_CURSORPOS`, затем освобождаем контекст и библиотеку.

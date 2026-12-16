@@ -74,11 +74,7 @@ pub struct UiMessageSender {
 }
 
 impl UiMessageSender {
-    pub(crate) fn new(
-        tx: mpsc::Sender<AppMessage>,
-        hwnd: HWND,
-        alive: Arc<AtomicBool>,
-    ) -> Self {
+    pub(crate) fn new(tx: mpsc::Sender<AppMessage>, hwnd: HWND, alive: Arc<AtomicBool>) -> Self {
         Self {
             tx,
             hwnd_raw: hwnd.0 as isize,
@@ -111,11 +107,7 @@ pub struct CommandAction {
 }
 
 impl CommandAction {
-    pub fn new(
-        id: impl Into<String>,
-        glyph: impl Into<String>,
-        label: impl Into<String>,
-    ) -> Self {
+    pub fn new(id: impl Into<String>, glyph: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             glyph: glyph.into(),
