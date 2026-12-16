@@ -59,7 +59,11 @@ struct CliArgs {
     video_selftest: bool,
     video_selftest_cycles: Option<u32>,
     extras_selftest: Option<String>,
+    cookies_selftest: bool,
+    update_selftest: bool,
+    after_update: bool,
     open_login: bool,
+    open_cookies_login: bool,
     open_subscriptions: bool,
     open_settings: bool,
     log_file: Option<PathBuf>,
@@ -165,7 +169,11 @@ impl CliArgs {
                 "--extras-selftest" => {
                     args.extras_selftest = Some(DEFAULT_EXTRAS_SELFTEST_VIDEO.to_string());
                 }
+                "--cookies-selftest" => args.cookies_selftest = true,
+                "--update-selftest" => args.update_selftest = true,
+                "--after-update" => args.after_update = true,
                 "--open-login" => args.open_login = true,
+                "--open-cookies-login" => args.open_cookies_login = true,
                 "--open-subscriptions" => args.open_subscriptions = true,
                 "--open-settings" => args.open_settings = true,
                 "--log-file" => {
@@ -607,8 +615,9 @@ fn main() {
         return;
     }
 
-    // Заранее читаем `oauth.json`, DPAPI-токены и `settings.json` до входа в цикл окна, чтобы UI-поток не трогал диск.
+    // Заранее читаем `oauth.json`, DPAPI-токены, cookies и `settings.json` до входа в цикл окна, чтобы UI-поток не трогал диск.
     let _ = account::session();
+    let _ = account::cookie_jar();
     // После самообновления удаляем `*.old` в фоне.
     app_update::cleanup_in_background();
 
@@ -641,6 +650,10 @@ fn main() {
     } else {
         let selftest = if let Some(video_id) = cli.extras_selftest.clone() {
             Some(LiveSelftest::new_extras_flow(video_id))
+        } else if cli.cookies_selftest {
+            Some(LiveSelftest::new_cookies_flow())
+        } else if cli.update_selftest {
+            Some(LiveSelftest::new_update_flow())
         } else if cli.video_selftest {
             Some(LiveSelftest::new_video_flow(
                 cli.video_selftest_cycles.unwrap_or(10),
@@ -651,8 +664,14 @@ fn main() {
             None
         };
         let mut home = HomePage::new(s, selftest);
+        if cli.after_update {
+            home = home.with_after_update();
+        }
         if cli.open_login {
             home = home.with_open_login();
+        }
+        if cli.open_cookies_login {
+            home = home.with_open_cookies_login();
         }
         if cli.open_subscriptions {
             home = home.with_open_subscriptions();
@@ -751,7 +770,11 @@ mod tests {
             "--video-selftest",
             "--video-selftest-cycles=10",
             "--extras-selftest=b-MVZQAdhwE",
+            "--cookies-selftest",
+            "--update-selftest",
+            "--after-update",
             "--open-login",
+            "--open-cookies-login",
             "--open-subscriptions",
             "--open-settings",
             "--log-file=C:\\temp\\out.log",
@@ -785,7 +808,11 @@ mod tests {
         assert!(cli.video_selftest);
         assert_eq!(cli.video_selftest_cycles, Some(10));
         assert_eq!(cli.extras_selftest.as_deref(), Some("b-MVZQAdhwE"));
+        assert!(cli.cookies_selftest);
+        assert!(cli.update_selftest);
+        assert!(cli.after_update);
         assert!(cli.open_login);
+        assert!(cli.open_cookies_login);
         assert!(cli.open_subscriptions);
         assert!(cli.open_settings);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));

@@ -12,6 +12,7 @@
 //! подсказки через `yt_core::feed::Debouncer`, тексты ошибок через `ctx.strings().error_text(..)`.
 
 pub mod channel;
+pub mod cookie_login;
 pub mod dearrow_ui;
 pub mod home;
 pub mod login;
@@ -27,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use yt_core::VideoCard;
 
 pub use channel::ChannelPage;
+pub use cookie_login::CookieLoginPage;
 pub use home::HomePage;
 pub use login::LoginPage;
 pub use playlist::PlaylistPage;
@@ -54,6 +56,10 @@ pub enum SelftestMode {
     VideoFlow { leak_cycles: u32 },
     /// 5.1: видео со SponsorBlock/DeArrow/RYD → автопропуск + «Вернуть» → кнопка саморекламы → страница «Настройки».
     ExtrasFlow { video_id: String },
+    /// 3.1: мастер cookies (шаги 1..5, 4 ошибочных файла, валидный импорт, удаление исходника, вкладки + напоминание, выход).
+    CookiesFlow,
+    /// 4.1: главная с подготовленным обновлением → полоса → «Что нового» → «Перезапустить».
+    UpdateFlow,
 }
 
 /// Этапы живого сквозного самотеста (`--shell-selftest` и `--video-selftest`).
@@ -98,6 +104,23 @@ pub enum SelftestStep {
     ExtrasUndo,
     ExtrasSkipButton,
     ExtrasSettings,
+
+    // 3.1 (`--cookies-selftest`)
+    CookiesOpenWizard,
+    CookiesWizardSteps,
+    CookiesErrFormat,
+    CookiesErrNoYoutube,
+    CookiesErrNotSignedIn,
+    CookiesErrExpired,
+    CookiesImportValid,
+    CookiesDeleteSource,
+    CookiesHomeTabs,
+    CookiesForget,
+
+    // 4.1 (`--update-selftest`)
+    UpdateWaitBanner,
+    UpdateWhatsNew,
+    UpdateApply,
 
     Done,
 }
@@ -150,6 +173,15 @@ struct SelftestInner {
     extras_ryd_ok: bool,
     extras_dearrow_ok: bool,
     extras_settings_saved: bool,
+
+    // Метрики 3.1 (`--cookies-selftest`)
+    cookies_wizard_steps_ok: bool,
+    cookies_errors_ok: [bool; 4],
+    cookies_imported_ok: bool,
+    cookies_deleted_ok: bool,
+    cookies_home_tabs_ok: bool,
+    cookies_expiry_warn_ok: bool,
+    cookies_forgotten_ok: bool,
 }
 
 /// Необязательный драйвер живого самотеста 1.B3 / 1.A3 (в обычном режиме не создаётся — `Option::None`).
@@ -171,11 +203,21 @@ impl LiveSelftest {
         Self::with_mode(SelftestMode::ExtrasFlow { video_id })
     }
 
+    pub fn new_cookies_flow() -> Self {
+        Self::with_mode(SelftestMode::CookiesFlow)
+    }
+
+    pub fn new_update_flow() -> Self {
+        Self::with_mode(SelftestMode::UpdateFlow)
+    }
+
     fn with_mode(mode: SelftestMode) -> Self {
         let initial_step = match &mode {
             SelftestMode::ShellNav => SelftestStep::HomeEmpty,
             SelftestMode::VideoFlow { .. } => SelftestStep::VideoSearchSubmit,
             SelftestMode::ExtrasFlow { .. } => SelftestStep::ExtrasOpenVideo,
+            SelftestMode::CookiesFlow => SelftestStep::CookiesOpenWizard,
+            SelftestMode::UpdateFlow => SelftestStep::UpdateWaitBanner,
         };
         Self {
             inner: Arc::new(Mutex::new(SelftestInner {
@@ -217,6 +259,13 @@ impl LiveSelftest {
                 extras_ryd_ok: false,
                 extras_dearrow_ok: false,
                 extras_settings_saved: false,
+                cookies_wizard_steps_ok: false,
+                cookies_errors_ok: [false; 4],
+                cookies_imported_ok: false,
+                cookies_deleted_ok: false,
+                cookies_home_tabs_ok: false,
+                cookies_expiry_warn_ok: false,
+                cookies_forgotten_ok: false,
             })),
         }
     }
@@ -416,7 +465,7 @@ impl LiveSelftest {
     pub fn leak_target_cycles(&self) -> u32 {
         match self.mode() {
             SelftestMode::VideoFlow { leak_cycles } => leak_cycles,
-            SelftestMode::ShellNav | SelftestMode::ExtrasFlow { .. } => 0,
+            _ => 0,
         }
     }
 
@@ -468,7 +517,7 @@ impl LiveSelftest {
 
         let target_cycles = match g.mode {
             SelftestMode::VideoFlow { leak_cycles } => leak_cycles,
-            SelftestMode::ShellNav | SelftestMode::ExtrasFlow { .. } => 0,
+            _ => 0,
         };
 
         // Считаем рост памяти на одинаковых видео (нечётные vs нечётные, чётные vs чётные) и на экране поиска после `go_back`.
@@ -630,6 +679,75 @@ impl LiveSelftest {
             g.extras_ryd_ok,
             g.extras_dearrow_ok,
             g.extras_settings_saved
+        ));
+        if pass {
+            platform::logging::info("selftest_status=PASS");
+        } else {
+            platform::logging::warn("selftest_status=PARTIAL");
+        }
+    }
+
+    // --- Методы 3.1 (`--cookies-selftest`) ---
+
+    pub fn record_cookies_wizard_steps(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.cookies_wizard_steps_ok = ok;
+        }
+    }
+
+    pub fn record_cookies_error_check(&self, idx: usize, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(slot) = g.cookies_errors_ok.get_mut(idx) {
+                *slot = ok;
+            }
+        }
+    }
+
+    pub fn record_cookies_imported(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.cookies_imported_ok = ok;
+        }
+    }
+
+    pub fn record_cookies_deleted(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.cookies_deleted_ok = ok;
+        }
+    }
+
+    pub fn record_cookies_home(&self, tabs_ok: bool, warn_ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.cookies_home_tabs_ok = tabs_ok;
+            g.cookies_expiry_warn_ok = warn_ok;
+        }
+    }
+
+    pub fn finish_cookies_flow(&self, forgotten_ok: bool) {
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        if g.step == SelftestStep::Done {
+            return;
+        }
+        g.step = SelftestStep::Done;
+        g.cookies_forgotten_ok = forgotten_ok;
+        let errs_all = g.cookies_errors_ok.iter().all(|&b| b);
+        let pass = g.cookies_wizard_steps_ok
+            && errs_all
+            && g.cookies_imported_ok
+            && g.cookies_deleted_ok
+            && g.cookies_home_tabs_ok
+            && g.cookies_expiry_warn_ok
+            && g.cookies_forgotten_ok;
+        platform::logging::info(&format!(
+            "cookies_selftest_summary steps={} errs={:?} imported={} deleted={} tabs={} warn={} forgotten={}",
+            g.cookies_wizard_steps_ok,
+            g.cookies_errors_ok,
+            g.cookies_imported_ok,
+            g.cookies_deleted_ok,
+            g.cookies_home_tabs_ok,
+            g.cookies_expiry_warn_ok,
+            g.cookies_forgotten_ok
         ));
         if pass {
             platform::logging::info("selftest_status=PASS");

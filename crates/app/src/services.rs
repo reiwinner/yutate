@@ -103,6 +103,8 @@ pub enum DataRequest {
     CookieFeed(&'static str),
     /// «Смотреть позже» через cookies.
     WatchLater,
+    /// Следующая страница ленты аккаунта через cookies (токен из `Page::continuation`).
+    CookieMore(String),
 }
 
 /// Результат одного опроса device flow для экрана входа (сырые токены в UI не передаются).
@@ -486,16 +488,25 @@ async fn run_async(
             Ok(DataResult::Branding(b))
         }
         DataRequest::CookieFeed(browse_id) => {
-            let jar =
-                account::cookie_jar().ok_or_else(|| DataError::from(AuthError::NeedsRelogin))?;
+            let jar = require_cookies()?;
             let c = InnerTubeClient::new(http, locale_for(lang)).with_cookies(jar);
-            Ok(DataResult::Feed(c.account_feed(browse_id).await?))
+            Ok(DataResult::Feed(
+                c.account_feed(browse_id).await.map_err(map_cookie_yt_err)?,
+            ))
         }
         DataRequest::WatchLater => {
-            let jar =
-                account::cookie_jar().ok_or_else(|| DataError::from(AuthError::NeedsRelogin))?;
+            let jar = require_cookies()?;
             let c = InnerTubeClient::new(http, locale_for(lang)).with_cookies(jar);
-            Ok(DataResult::Playlist(Box::new(c.watch_later().await?)))
+            Ok(DataResult::Playlist(Box::new(
+                c.watch_later().await.map_err(map_cookie_yt_err)?,
+            )))
+        }
+        DataRequest::CookieMore(token) => {
+            let jar = require_cookies()?;
+            let c = InnerTubeClient::new(http, locale_for(lang)).with_cookies(jar);
+            Ok(DataResult::Feed(
+                c.continuation(&token).await.map_err(map_cookie_yt_err)?,
+            ))
         }
         DataRequest::Votes(id) => {
             if !settings().show_dislikes {
@@ -710,6 +721,54 @@ fn handle_auth_err(err: AuthError) -> DataError {
         invalidate_subscriptions_cache();
     }
     DataError::from(err)
+}
+
+fn require_cookies() -> Result<Arc<yt_core::cookies::CookieJar>, DataError> {
+    let Some(jar) = account::cookie_jar() else {
+        return Err(DataError {
+            l10n_key: "error_cookies_relogin",
+            detail: "cookies not imported".into(),
+            engine_update_suggested: false,
+            needs_relogin: true,
+        });
+    };
+    if let Err(e) = jar.check(now_unix()) {
+        return Err(DataError {
+            l10n_key: e.l10n_key(),
+            detail: e.to_string(),
+            engine_update_suggested: false,
+            needs_relogin: true,
+        });
+    }
+    Ok(jar)
+}
+
+pub(crate) fn map_cookie_yt_err(e: YtError) -> DataError {
+    if matches!(e.kind, YtErrorKind::Http(401 | 403)) {
+        return DataError {
+            l10n_key: "error_cookies_relogin",
+            detail: format!("{:?}: {}", e.kind, e.detail),
+            engine_update_suggested: false,
+            needs_relogin: true,
+        };
+    }
+    DataError::from(e)
+}
+
+/// Результат фонового удаления cookies (`account::forget_cookies`).
+#[derive(Debug)]
+pub struct ForgetCookiesReply(pub Result<(), String>);
+
+/// Забыть cookies в фоне (диск не трогаем на UI-потоке).
+pub fn forget_cookies_async(ctx: &PageContext<'_>) {
+    ctx.spawn_blocking(|| {
+        let res = account::forget_cookies();
+        match &res {
+            Ok(()) => platform::logging::info("cookies: forgotten"),
+            Err(e) => platform::logging::warn(&format!("cookies forget failed: {e}")),
+        }
+        AppMessage::custom(ForgetCookiesReply(res))
+    });
 }
 
 /// Загружает все страницы подписок через `DataApi::subscriptions` и кэширует их на сессию.
@@ -1176,12 +1235,60 @@ pub enum AppUpdateReply {
     UpToDate,
     /// Найдена и уже скачана/распакована версия — можно предлагать «Перезапустить».
     Ready(updater::app_update::ReleaseInfo),
-    /// Ошибка (только для лога; страницы молчат).
+    /// Ошибка (только для лога; страницы молчат; для ручной проверки в настройках `"read_only"` означает папку только для чтения).
     Failed(String),
 }
 
+/// Итог установки обновления и перезапуска (`app_update::apply_and_relaunch` в фоне).
+#[derive(Debug, Clone)]
+pub struct AppUpdateApplyReply(pub Result<String, String>);
+
 static APP_UPDATE_STARTED: AtomicBool = AtomicBool::new(false);
 static APP_UPDATE_LAST_CHECK: AtomicU64 = AtomicU64::new(0);
+static READY_APP_UPDATE: OnceLock<Mutex<Option<updater::app_update::ReleaseInfo>>> =
+    OnceLock::new();
+
+fn ready_app_update_slot() -> MutexGuard<'static, Option<updater::app_update::ReleaseInfo>> {
+    READY_APP_UPDATE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Уже подготовленное обновление клиента текущей сессии (без дискового I/O на UI-потоке).
+pub fn ready_app_update() -> Option<updater::app_update::ReleaseInfo> {
+    ready_app_update_slot().clone()
+}
+
+fn release_from_staged(
+    up: &updater::app_update::AppUpdater,
+    current: &str,
+) -> Option<updater::app_update::ReleaseInfo> {
+    let staged = up.staged()?;
+    if !updater::version_newer(&staged.version, current) {
+        return None;
+    }
+    Some(updater::app_update::ReleaseInfo {
+        tag: format!("v{}", staged.version),
+        version: staged.version,
+        prerelease: false,
+        zip_name: String::new(),
+        zip_url: String::new(),
+        sums_url: String::new(),
+        notes: crate::app_update::load_staged_notes(up),
+    })
+}
+
+/// Установить подготовленное обновление и запустить новую версию на фоновом потоке (UI не блокируется).
+pub fn apply_app_update_async(ctx: &PageContext<'_>) {
+    ctx.spawn_blocking(|| {
+        let res = crate::app_update::apply_and_relaunch();
+        if let Err(e) = &res {
+            platform::logging::warn(&format!("app update apply failed: {e}"));
+        }
+        AppMessage::custom(AppUpdateApplyReply(res))
+    });
+}
 
 /// Раз в сутки (или `force`) проверить релизы GitHub и подготовить обновление в фоне.
 /// Ответ — `AppMessage::Custom(AppUpdateReply)`.
@@ -1196,39 +1303,71 @@ pub fn maybe_check_app_update(ctx: &PageContext<'_>, force: bool) {
         }
     }
     APP_UPDATE_LAST_CHECK.store(now_unix(), Ordering::Relaxed);
-    let Some(up) = crate::app_update::updater() else {
-        return;
-    };
-    if !up.install_dir_writable() {
-        platform::logging::info("app update: program folder is read-only, skipping");
-        return;
-    }
     let http = ctx.http_client().clone();
     let channel = crate::app_update::channel();
     let current = env!("YUTATE_VERSION").to_string();
-    ctx.spawn(async move {
+    let sender = ctx.message_sender();
+    ctx.tokio_handle().spawn(async move {
+        let Some(up) = crate::app_update::updater() else {
+            if force {
+                let _ = sender.send(AppMessage::custom(AppUpdateReply::Failed(
+                    "no_exe_dir".into(),
+                )));
+            }
+            return;
+        };
+        let install_dir = up.install_dir.clone();
+        let work_dir = up.work_dir.clone();
+        let writable = tokio::task::spawn_blocking(move || {
+            updater::app_update::AppUpdater::new(install_dir, work_dir).install_dir_writable()
+        })
+        .await
+        .unwrap_or(false);
+        if !writable {
+            platform::logging::info("app update: program folder is read-only, skipping");
+            if force {
+                let _ = sender.send(AppMessage::custom(AppUpdateReply::Failed(
+                    "read_only".into(),
+                )));
+            }
+            return;
+        }
+
         let reply = match updater::app_update::check_latest(&http, &current, channel).await {
-            Ok(None) => AppUpdateReply::UpToDate,
+            Ok(None) => match release_from_staged(&up, &current) {
+                Some(rel) => AppUpdateReply::Ready(rel),
+                None => AppUpdateReply::UpToDate,
+            },
             Ok(Some(rel)) => {
                 if up.staged().map(|s| s.version) == Some(rel.version.clone()) {
+                    crate::app_update::save_staged_notes(&up, &rel.notes);
                     AppUpdateReply::Ready(rel)
                 } else {
                     match up.download_and_stage(&http, &rel).await {
-                        Ok(_) => AppUpdateReply::Ready(rel),
+                        Ok(_) => {
+                            crate::app_update::save_staged_notes(&up, &rel.notes);
+                            AppUpdateReply::Ready(rel)
+                        }
                         Err(e) => AppUpdateReply::Failed(e),
                     }
                 }
             }
-            Err(e) => AppUpdateReply::Failed(e),
+            Err(e) => match release_from_staged(&up, &current) {
+                Some(rel) => AppUpdateReply::Ready(rel),
+                None => AppUpdateReply::Failed(e),
+            },
         };
         match &reply {
             AppUpdateReply::Ready(r) => {
-                platform::logging::info(&format!("app update: {} ready", r.version))
+                *ready_app_update_slot() = Some(r.clone());
+                platform::logging::info(&format!("app update: {} ready", r.version));
             }
             AppUpdateReply::Failed(e) => platform::logging::warn(&format!("app update: {e}")),
-            AppUpdateReply::UpToDate => {}
+            AppUpdateReply::UpToDate => {
+                platform::logging::info("app update: up to date");
+            }
         }
-        AppMessage::custom(reply)
+        let _ = sender.send(AppMessage::custom(reply));
     });
 }
 
@@ -1374,6 +1513,21 @@ mod tests {
         let q = DataError::from(AuthError::QuotaExceeded);
         assert!(!q.needs_relogin);
         assert_eq!(q.l10n_key, "error_quota_exceeded");
+    }
+
+    #[test]
+    fn cookie_http_401_and_403_map_to_needs_relogin() {
+        let e401 = map_cookie_yt_err(YtError::new(YtErrorKind::Http(401), "browse HTTP 401"));
+        assert!(e401.needs_relogin);
+        assert_eq!(e401.l10n_key, "error_cookies_relogin");
+
+        let e403 = map_cookie_yt_err(YtError::new(YtErrorKind::Http(403), "browse HTTP 403"));
+        assert!(e403.needs_relogin);
+        assert_eq!(e403.l10n_key, "error_cookies_relogin");
+
+        let e500 = map_cookie_yt_err(YtError::new(YtErrorKind::Http(500), "browse HTTP 500"));
+        assert!(!e500.needs_relogin);
+        assert_eq!(e500.l10n_key, "error_youtube_failed");
     }
 
     #[test]

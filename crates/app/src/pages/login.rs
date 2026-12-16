@@ -14,7 +14,7 @@ use metro_ui::{
 use qrcodegen::{QrCode, QrCodeEcc};
 use yt_core::auth::DeviceCode;
 
-use crate::pages::page_left_margin;
+use crate::pages::{page_left_margin, CookieLoginPage};
 use crate::services::{self, DataRequest, DataResult, DevicePollResult};
 
 /// Тихая зона вокруг QR-кода по стандарту ISO/IEC 18004 (задача 1.B4: ровно 4 модуля).
@@ -87,6 +87,7 @@ pub struct LoginPage {
     loading_ring: ProgressRing,
     poll_ring: ProgressRing,
     cancel_btn: Button,
+    cookies_btn: Button,
     continue_btn: Button,
     status_view: StatusView,
 
@@ -114,6 +115,7 @@ impl LoginPage {
             loading_ring: ProgressRing::new(false),
             poll_ring: ProgressRing::new(false),
             cancel_btn: Button::new(s.cancel_button, ButtonStyle::Standard),
+            cookies_btn: Button::new(s.cookies_sign_in_button, ButtonStyle::Standard),
             continue_btn: Button::new(s.continue_button, ButtonStyle::Accent),
             status_view: StatusView::new("!", s.error_heading, "", Some(s.retry_button)),
             size: Size::default(),
@@ -243,6 +245,7 @@ impl Page for LoginPage {
         self.success_title = s.login_success_title.to_string();
         self.success_subtitle = s.login_success_subtitle.to_string();
         self.cancel_btn.set_label(s.cancel_button);
+        self.cookies_btn.set_label(s.cookies_sign_in_button);
         self.continue_btn.set_label(s.continue_button);
 
         self.start_device_flow(ctx);
@@ -291,20 +294,31 @@ impl Page for LoginPage {
         match &self.state {
             LoginState::WaitingForUser { .. } => {
                 self.cancel_btn
-                    .set_rect(Rect::new(self.right_col_x, timer_y + 74.0, 168.0, 44.0));
+                    .set_rect(Rect::new(self.right_col_x, timer_y + 74.0, 152.0, 44.0));
+                self.cookies_btn.set_rect(Rect::new(
+                    self.right_col_x + 166.0,
+                    timer_y + 74.0,
+                    224.0,
+                    44.0,
+                ));
             }
             LoginState::RequestingCode { .. } => {
                 self.cancel_btn
-                    .set_rect(Rect::new(cx - 84.0, cy + 72.0, 168.0, 44.0));
+                    .set_rect(Rect::new(cx - 196.0, cy + 72.0, 156.0, 44.0));
+                self.cookies_btn
+                    .set_rect(Rect::new(cx - 24.0, cy + 72.0, 224.0, 44.0));
             }
             LoginState::Failed => {
                 self.cancel_btn
-                    .set_rect(Rect::new(cx - 84.0, size.height - 76.0, 168.0, 44.0));
+                    .set_rect(Rect::new(cx - 196.0, size.height - 76.0, 156.0, 44.0));
+                self.cookies_btn
+                    .set_rect(Rect::new(cx - 24.0, size.height - 76.0, 224.0, 44.0));
             }
             LoginState::SignedIn => {
                 self.continue_btn
                     .set_rect(Rect::new(cx - 104.0, cy + 92.0, 208.0, 44.0));
                 self.cancel_btn.set_rect(Rect::default());
+                self.cookies_btn.set_rect(Rect::default());
             }
         }
     }
@@ -325,6 +339,7 @@ impl Page for LoginPage {
                     false,
                 );
                 self.cancel_btn.render(ctx);
+                self.cookies_btn.render(ctx);
             }
             LoginState::WaitingForUser { code, qr, .. } => {
                 // 1. Левая колонка: QR-код с тихой зоной 4 модуля.
@@ -435,6 +450,7 @@ impl Page for LoginPage {
                 );
 
                 self.cancel_btn.render(ctx);
+                self.cookies_btn.render(ctx);
             }
             LoginState::SignedIn => {
                 let cx = self.size.width * 0.5;
@@ -469,6 +485,7 @@ impl Page for LoginPage {
             LoginState::Failed => {
                 self.status_view.render(ctx);
                 self.cancel_btn.render(ctx);
+                self.cookies_btn.render(ctx);
             }
         }
     }
@@ -489,11 +506,17 @@ impl Page for LoginPage {
             LoginState::Failed => {
                 let (d1, retry_clicked) = self.status_view.on_input(ev);
                 let (d2, cancel_clicked) = self.cancel_btn.on_input(ev);
-                if d1 || d2 {
+                let (d3, cookies_clicked) = self.cookies_btn.on_input(ev);
+                if d1 || d2 || d3 {
                     ctx.request_redraw();
                 }
                 if retry_clicked {
                     self.start_device_flow(ctx);
+                    return true;
+                }
+                if cookies_clicked {
+                    let s = ctx.strings();
+                    ctx.replace(Box::new(CookieLoginPage::new(s)));
                     return true;
                 }
                 if cancel_clicked {
@@ -503,11 +526,17 @@ impl Page for LoginPage {
                 false
             }
             LoginState::RequestingCode { .. } | LoginState::WaitingForUser { .. } => {
-                let (dirty, clicked) = self.cancel_btn.on_input(ev);
-                if dirty {
+                let (d1, cancel_clicked) = self.cancel_btn.on_input(ev);
+                let (d2, cookies_clicked) = self.cookies_btn.on_input(ev);
+                if d1 || d2 {
                     ctx.request_redraw();
                 }
-                if clicked {
+                if cookies_clicked {
+                    let s = ctx.strings();
+                    ctx.replace(Box::new(CookieLoginPage::new(s)));
+                    return true;
+                }
+                if cancel_clicked {
                     ctx.go_back();
                     return true;
                 }
