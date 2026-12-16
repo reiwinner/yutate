@@ -78,7 +78,9 @@ jobs:
           $exe = Get-ChildItem yt-unpacked -Recurse -Filter yt-dlp.exe | Select-Object -First 1
           if (-not $exe) { throw "yt-dlp.exe not found in zip" }
           Copy-Item -Recurse -Force (Join-Path $exe.DirectoryName "*") dist/Yutate/tools/yt-dlp/
-          & dist/Yutate/tools/yt-dlp/yt-dlp.exe --version
+          $ytv = (& dist/Yutate/tools/yt-dlp/yt-dlp.exe --version).Trim()
+          Write-Host "yt-dlp $ytv"
+          Set-Content -Encoding Ascii -NoNewline dist/Yutate/tools/yt-dlp/VERSION.txt $ytv
 
       - name: App-local UCRT for yt-dlp (R14, KB2999226 not required)
         shell: pwsh

@@ -14,6 +14,7 @@ media = { path = "../media" }
 metro-ui = { path = "../metro-ui" }
 platform = { path = "../platform" }
 yt-core = { path = "../yt-core" }
+updater = { path = "../updater" }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 serde_json = { workspace = true }
