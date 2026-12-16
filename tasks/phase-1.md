@@ -84,7 +84,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 Приёмка: в ВМ сценарий «результаты поиска → видео → перемотка → качество → полный экран → назад → другое видео» работает; снимки экрана в Handoff; память при 720p ≤ 250 МиБ.
 
 ### 1.B1. Оболочка приложения и базовые виджеты
-Статус: ready
+Статус: in-progress
 Поток: Б. Сначала: `git worktree remove --force C:\agent-projects\youteight-b` (старая копия с t/0.8), затем `git worktree add C:\agent-projects\youteight-b -b t/1.b1-shell main`, скопировать `vm.local.toml`.
 Зачем: одно окно и одна графическая система для всех страниц; без неё A3 и B3 не на чем строить. **Приоритет — слить в main как можно раньше (цель — 17.12 днём).**
 Сделать:
