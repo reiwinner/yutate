@@ -1,6 +1,15 @@
-//! Модели и бэкенды YouTube (InnerTube, Data API, yt-dlp).
-//! Фаза 0.6: исследовательский модуль минимальной реализации InnerTube + Atom RSS.
+//! Данные YouTube для Yutate: свой клиент InnerTube + RSS (D-021) и видеодвижок yt-dlp (D-020).
 
+pub mod error;
+pub mod extract;
+pub mod innertube;
+pub mod json_util;
+pub mod models;
+pub mod net;
 pub mod probe;
+pub mod thumbs;
 
+pub use error::{YtError, YtErrorKind, YtResult};
+pub use innertube::{ContinuationKind, InnerTubeClient, Locale, YtBackend};
+pub use models::*;
 pub use probe::{run_probe_innertube, ProbeSummary};

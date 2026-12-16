@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod cli_tools;
 mod hub_demo;
 mod l10n;
 mod net_probe;
@@ -178,7 +179,11 @@ fn query_memory_snapshot() -> Option<MemorySnapshot> {
 }
 
 fn main() {
-    let cli = CliArgs::parse(std::env::args().skip(1));
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli_tools::try_run(&raw_args, APP_VERSION) {
+        std::process::exit(code);
+    }
+    let cli = CliArgs::parse(raw_args);
     let logger = SimpleLogger::new(cli.log_file.clone());
 
     if cli.probe_net {
