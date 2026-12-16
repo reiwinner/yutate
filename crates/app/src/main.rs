@@ -5,6 +5,7 @@ mod l10n;
 mod net_probe;
 mod player_dash;
 mod player_file;
+mod shell_pages;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -12,11 +13,12 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use metro_ui::{
-    run_hello_window, run_hub_window, HelloWindowConfig, HubOverlayLabels, HubWindowConfig,
-    MemorySnapshot, UiWakeHandle,
+    run_hello_window, run_hub_window, run_shell, AccentColor, HelloWindowConfig, HubOverlayLabels,
+    HubWindowConfig, MemorySnapshot, ShellConfig, ThemeMode, UiWakeHandle,
 };
 use player_dash::DashPlayerArgs;
 use player_file::FilePlayerArgs;
+use shell_pages::{HomeStubOptions, HomeStubPage};
 
 const APP_VERSION: &str = env!("YUTATE_VERSION");
 const DEFAULT_WIDTH: i32 = 1366;
@@ -34,7 +36,9 @@ struct CliArgs {
     seek_after: Option<(u32, f64)>,
     probe_innertube: bool,
     hello: bool,
+    legacy_hub: bool,
     bench_scroll: bool,
+    shell_selftest: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -87,7 +91,9 @@ impl CliArgs {
                     }
                 }
                 "--hello" => args.hello = true,
+                "--legacy-hub" => args.legacy_hub = true,
                 "--bench-scroll" => args.bench_scroll = true,
+                "--shell-selftest" => args.shell_selftest = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -179,6 +185,8 @@ fn query_memory_snapshot() -> Option<MemorySnapshot> {
 
 fn main() {
     let cli = CliArgs::parse(std::env::args().skip(1));
+    let _rotating_log = platform::logging::init(cli.log_file.clone());
+    platform::crash::install_crash_handlers();
     let logger = SimpleLogger::new(cli.log_file.clone());
 
     if cli.probe_net {
@@ -366,94 +374,176 @@ fn main() {
         return;
     }
 
-    // Режим по умолчанию в задаче 0.8: горизонтальный хаб (3 секции × 20 плиток).
-    let (decoded_tx, decoded_rx) = mpsc::sync_channel(hub_demo::UI_DECODED_QUEUE_CAP);
-    let (wake_tx, wake_rx) = mpsc::channel::<UiWakeHandle>();
-    let loader = hub_demo::ThumbnailLoader::start(APP_VERSION.to_string(), wake_rx, decoded_tx);
+    if cli.legacy_hub {
+        // Прототип Фазы 0.8 (60 плиток, 3 секции) — оставлен для прямого сравнения замеров в ВМ.
+        let (decoded_tx, decoded_rx) = mpsc::sync_channel(hub_demo::UI_DECODED_QUEUE_CAP);
+        let (wake_tx, wake_rx) = mpsc::channel::<UiWakeHandle>();
+        let loader = hub_demo::ThumbnailLoader::start(APP_VERSION.to_string(), wake_rx, decoded_tx);
 
-    let sections = hub_demo::build_demo_sections(s);
-    let config = HubWindowConfig {
-        title: format!("{} {}", s.app_title, APP_VERSION),
-        heading: s.hub_heading.to_string(),
-        subtitle_prefix: format!("{} {}", s.version_label, APP_VERSION),
-        sections,
-        overlay_labels: HubOverlayLabels {
-            fps_label: s.overlay_fps.to_string(),
-            ram_label: s.overlay_ram.to_string(),
-            peak_label: s.overlay_peak.to_string(),
-            tiles_label: s.overlay_tiles.to_string(),
-            hint_text: s.hub_input_hint.to_string(),
-            bench_tag: s.hub_bench_tag.to_string(),
-        },
-        width: DEFAULT_WIDTH,
-        height: DEFAULT_HEIGHT,
+        let sections = hub_demo::build_demo_sections(s);
+        let config = HubWindowConfig {
+            title: format!("{} {}", s.app_title, APP_VERSION),
+            heading: s.hub_heading.to_string(),
+            subtitle_prefix: format!("{} {}", s.version_label, APP_VERSION),
+            sections,
+            overlay_labels: HubOverlayLabels {
+                fps_label: s.overlay_fps.to_string(),
+                ram_label: s.overlay_ram.to_string(),
+                peak_label: s.overlay_peak.to_string(),
+                tiles_label: s.overlay_tiles.to_string(),
+                hint_text: s.hub_input_hint.to_string(),
+                bench_tag: s.hub_bench_tag.to_string(),
+            },
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            force_warp: cli.warp,
+            max_feature_level_9_3: cli.max_feature_level_9_3,
+            exit_after_ms: cli.exit_after_ms,
+            bench_scroll: cli.bench_scroll,
+            tile_rx: decoded_rx,
+            on_wake_ready: Some(Box::new(move |wake_handle| {
+                let _ = wake_tx.send(wake_handle);
+            })),
+            query_memory: query_memory_snapshot,
+        };
+
+        let result = run_hub_window(config, |first| {
+            logger.log(&format!(
+                "renderer driver={} feature_level={} alpha_ignore={} dcomp_rate_hz={:.2} client={}x{}",
+                first.driver,
+                first.feature_level,
+                first.alpha_ignore,
+                first.dcomp_rate_hz,
+                first.width,
+                first.height
+            ));
+            if let Some(m) = first.mem_first_frame {
+                logger.log(&format!(
+                    "memory_first_frame working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                    m.working_set_mib, m.peak_working_set_mib, m.commit_mib
+                ));
+            }
+            logger.log("status=first_frame_rendered");
+        });
+
+        loader.join();
+
+        match result {
+            Ok(metrics) => {
+                logger.log(&format!(
+                    "hub_tiles loaded={}/{} thumbs_load_ms={:?}",
+                    metrics.tiles_loaded, metrics.tiles_total, metrics.thumbs_load_ms
+                ));
+                if let Some(m) = metrics.mem_after_thumbs {
+                    logger.log(&format!(
+                        "memory_after_thumbs working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                        m.working_set_mib, m.peak_working_set_mib, m.commit_mib
+                    ));
+                }
+                if let Some(m) = metrics.mem_end {
+                    logger.log(&format!(
+                        "memory_end working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                        m.working_set_mib, m.peak_working_set_mib, m.commit_mib
+                    ));
+                }
+                logger.log(&format!(
+                    "hub_perf total_frames={} scroll_frames={} scroll_sec={:.2} scroll_avg_fps={:.2} scroll_min_fps_1s={:.2} scroll_max_fps_1s={:.2} avg_frame_ms={:.2} p95_frame_ms={:.2} avg_draw_ms={:.2} avg_present_ms={:.2}",
+                    metrics.total_frames,
+                    metrics.scroll_frames,
+                    metrics.scroll_duration_sec,
+                    metrics.scroll_avg_fps,
+                    metrics.scroll_min_fps_1s,
+                    metrics.scroll_max_fps_1s,
+                    metrics.avg_frame_ms,
+                    metrics.p95_frame_ms,
+                    metrics.avg_draw_ms,
+                    metrics.avg_present_ms
+                ));
+                logger.log("status=exited_cleanly");
+            }
+            Err(e) => {
+                logger.log(&format!("error={e}"));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // Основной режим (Фаза 1, 1.B1): однооконная оболочка Modern UI + стартовая главная-заглушка.
+    let shell_config = ShellConfig {
+        app_version: APP_VERSION.to_string(),
+        lang: l10n::Lang::Ru,
+        theme_mode: ThemeMode::Dark,
+        accent: AccentColor::MetroBlue,
         force_warp: cli.warp,
         max_feature_level_9_3: cli.max_feature_level_9_3,
+        reduced_motion: None,
         exit_after_ms: cli.exit_after_ms,
-        bench_scroll: cli.bench_scroll,
-        tile_rx: decoded_rx,
-        on_wake_ready: Some(Box::new(move |wake_handle| {
-            let _ = wake_tx.send(wake_handle);
-        })),
         query_memory: query_memory_snapshot,
     };
+    let initial_page = Box::new(HomeStubPage::new(
+        s,
+        HomeStubOptions {
+            bench_scroll: cli.bench_scroll,
+            shell_selftest: cli.shell_selftest,
+        },
+    ));
 
-    let result = run_hub_window(config, |first| {
-        logger.log(&format!(
-            "renderer driver={} feature_level={} alpha_ignore={} dcomp_rate_hz={:.2} client={}x{}",
-            first.driver,
-            first.feature_level,
-            first.alpha_ignore,
-            first.dcomp_rate_hz,
+    let result = run_shell(shell_config, initial_page, |first| {
+        platform::logging::info(&format!(
+            "renderer adapter=\"{}\" driver={} feature_level={} video_support={} dpi={} client={}x{}",
+            first.gpu.adapter_name,
+            first.gpu.driver,
+            first.gpu.feature_level,
+            first.gpu.video_support,
+            first.gpu.dpi,
             first.width,
             first.height
         ));
         if let Some(m) = first.mem_first_frame {
-            logger.log(&format!(
+            platform::logging::info(&format!(
                 "memory_first_frame working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
                 m.working_set_mib, m.peak_working_set_mib, m.commit_mib
             ));
         }
-        logger.log("status=first_frame_rendered");
+        platform::logging::info("status=first_frame_rendered");
     });
-
-    loader.join();
 
     match result {
         Ok(metrics) => {
-            logger.log(&format!(
-                "hub_tiles loaded={}/{} thumbs_load_ms={:?}",
-                metrics.tiles_loaded, metrics.tiles_total, metrics.thumbs_load_ms
-            ));
-            if let Some(m) = metrics.mem_after_thumbs {
-                logger.log(&format!(
-                    "memory_after_thumbs working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
-                    m.working_set_mib, m.peak_working_set_mib, m.commit_mib
-                ));
-            }
             if let Some(m) = metrics.mem_end {
-                logger.log(&format!(
+                platform::logging::info(&format!(
                     "memory_end working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
                     m.working_set_mib, m.peak_working_set_mib, m.commit_mib
                 ));
             }
-            logger.log(&format!(
-                "hub_perf total_frames={} scroll_frames={} scroll_sec={:.2} scroll_avg_fps={:.2} scroll_min_fps_1s={:.2} scroll_max_fps_1s={:.2} avg_frame_ms={:.2} p95_frame_ms={:.2} avg_draw_ms={:.2} avg_present_ms={:.2}",
+            platform::logging::info(&format!(
+                "image_cache entries={} mem_mib={:.2} hits={} misses={} disk_hits={} net_fetches={} decode_failures={}",
+                metrics.image_stats.memory_entries,
+                metrics.image_stats.memory_bytes as f64 / (1024.0 * 1024.0),
+                metrics.image_stats.memory_hits,
+                metrics.image_stats.memory_misses,
+                metrics.image_stats.disk_hits,
+                metrics.image_stats.network_fetches,
+                metrics.image_stats.decode_failures
+            ));
+            platform::logging::info(&format!(
+                "shell_perf total_frames={} active_frames={} active_sec={:.2} avg_fps={:.2} min_fps_1s={:.2} max_fps_1s={:.2} avg_frame_ms={:.2} p95_frame_ms={:.2} avg_draw_ms={:.2} avg_present_ms={:.2}",
                 metrics.total_frames,
-                metrics.scroll_frames,
-                metrics.scroll_duration_sec,
-                metrics.scroll_avg_fps,
-                metrics.scroll_min_fps_1s,
-                metrics.scroll_max_fps_1s,
+                metrics.active_frames,
+                metrics.active_duration_sec,
+                metrics.avg_fps,
+                metrics.min_fps_1s,
+                metrics.max_fps_1s,
                 metrics.avg_frame_ms,
                 metrics.p95_frame_ms,
                 metrics.avg_draw_ms,
                 metrics.avg_present_ms
             ));
-            logger.log("status=exited_cleanly");
+            platform::logging::info("status=exited_cleanly");
         }
         Err(e) => {
-            logger.log(&format!("error={e}"));
+            platform::logging::error(&format!("error={e}"));
             std::process::exit(1);
         }
     }
@@ -475,7 +565,9 @@ mod tests {
             "--seek-after-ms=6000:30",
             "--probe-innertube",
             "--hello",
+            "--legacy-hub",
             "--bench-scroll",
+            "--shell-selftest",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -492,7 +584,9 @@ mod tests {
         assert_eq!(cli.seek_after, Some((6000, 30.0)));
         assert!(cli.probe_innertube);
         assert!(cli.hello);
+        assert!(cli.legacy_hub);
         assert!(cli.bench_scroll);
+        assert!(cli.shell_selftest);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }

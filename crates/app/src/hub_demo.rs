@@ -473,6 +473,32 @@ fn format_views(views: u64, suffix: &str) -> String {
     }
 }
 
+/// Строит `count` плиток видео (по умолчанию 200 для витрины 1.B1) из реальных публичных видео YouTube.
+pub fn build_demo_video_tiles(
+    s: &Strings,
+    offset: usize,
+    count: usize,
+) -> Vec<metro_ui::widgets::VideoTileData> {
+    (0..count)
+        .map(|i| {
+            let idx = offset + i;
+            let v = &DEMO_VIDEOS[idx % DEMO_VIDEOS.len()];
+            let title = if idx < DEMO_VIDEOS.len() {
+                v.title.to_string()
+            } else {
+                format!("#{} · {}", idx + 1, v.title)
+            };
+            metro_ui::widgets::VideoTileData::from_youtube_id(
+                v.id,
+                title,
+                v.channel,
+                format_views(v.views, s.views_suffix),
+                v.duration,
+            )
+        })
+        .collect()
+}
+
 /// Строит 3 секции по 20 плиток для хаба.
 pub fn build_demo_sections(s: &Strings) -> Vec<HubSectionSpec> {
     let section_titles = [

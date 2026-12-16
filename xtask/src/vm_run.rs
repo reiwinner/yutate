@@ -18,6 +18,8 @@ pub struct VmRunOptions {
     pub max_feature_level_9_3: bool,
     pub probe_net: bool,
     pub bench_scroll: bool,
+    pub shell_selftest: bool,
+    pub legacy_hub: bool,
     pub no_restore: bool,
     pub gui: bool,
     pub snapshot: String,
@@ -31,6 +33,8 @@ impl Default for VmRunOptions {
             max_feature_level_9_3: true,
             probe_net: false,
             bench_scroll: false,
+            shell_selftest: false,
+            legacy_hub: false,
             no_restore: false,
             gui: false,
             snapshot: DEFAULT_SNAPSHOT.to_string(),
@@ -264,6 +268,18 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
 
     let suffix = if opts.probe_net {
         "probe-net"
+    } else if opts.shell_selftest {
+        if opts.warp {
+            "selftest-warp-9_3"
+        } else {
+            "selftest-default-9_3"
+        }
+    } else if opts.legacy_hub && opts.bench_scroll {
+        if opts.warp {
+            "legacy-bench-warp-9_3"
+        } else {
+            "legacy-bench-default-9_3"
+        }
     } else if opts.bench_scroll {
         match (opts.warp, opts.max_feature_level_9_3) {
             (true, true) => "bench-warp-9_3",
@@ -412,10 +428,22 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     if opts.max_feature_level_9_3 {
         extra_flags.push_str(" --max-feature-level=9_3");
     }
+    if opts.legacy_hub {
+        extra_flags.push_str(" --legacy-hub");
+    }
     if opts.bench_scroll {
         extra_flags.push_str(" --bench-scroll");
     }
-    let exit_ms = if opts.bench_scroll { 18_000 } else { 10_000 };
+    if opts.shell_selftest {
+        extra_flags.push_str(" --shell-selftest");
+    }
+    let exit_ms = if opts.shell_selftest {
+        16_000
+    } else if opts.bench_scroll {
+        18_000
+    } else {
+        10_000
+    };
 
     // Запускаем yutate.exe в интерактивной сессии рабочего стола (Session 1) через .cmd и schtasks /it,
     // чтобы окно отобразилось на экране и попало на снимок экрана без проблем с экранированием кавычек.
@@ -452,9 +480,30 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     println!("vm-run: launching yutate.exe interactively in VM (mode={suffix})...");
     guest_cmd(&vbox, &cfg, &schtasks_create, "schtasks launch yutate")?;
 
-    // Ждём отрисовки окна (в режиме --bench-scroll — загрузки миниатюр и начала прокрутки) и снимаем скриншот.
-    let screenshot_wait_s = if opts.bench_scroll { 11 } else { 5 };
-    thread::sleep(Duration::from_secs(screenshot_wait_s));
+    if opts.shell_selftest {
+        // В режиме самотеста снимаем 2 скриншота:
+        // 1) на ~4.5 с — вторая страница (DemoDetailPage с кнопкой «←», списком и ProgressRing);
+        // 2) на ~11 с — возврат на главную с прокруткой 200 плиток и уведомлением об отчёте.
+        thread::sleep(Duration::from_secs(4));
+        let detail_png = out_dir.join(format!("screenshot-{suffix}-detail.png"));
+        let detail_str = detail_png.to_str().ok_or("non-UTF-8 screenshot path")?;
+        run_vbox(
+            &vbox,
+            &["controlvm", &cfg.name, "screenshotpng", detail_str],
+            "screenshotpng detail",
+        )?;
+        if let Some((w, h)) = read_png_dimensions(&detail_png) {
+            println!(
+                "vm-run: saved screenshot -> {} ({w}x{h})",
+                detail_png.display()
+            );
+        }
+        thread::sleep(Duration::from_secs(7));
+    } else {
+        // Ждём отрисовки окна (в режиме --bench-scroll — загрузки миниатюр и начала прокрутки) и снимаем скриншот.
+        let screenshot_wait_s = if opts.bench_scroll { 11 } else { 5 };
+        thread::sleep(Duration::from_secs(screenshot_wait_s));
+    }
     let screenshot_path = out_dir.join(format!("screenshot-{suffix}.png"));
     let screenshot_str = screenshot_path
         .to_str()
@@ -474,7 +523,13 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     }
 
     // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms).
-    let tail_wait_s = if opts.bench_scroll { 10 } else { 7 };
+    let tail_wait_s = if opts.shell_selftest {
+        8
+    } else if opts.bench_scroll {
+        10
+    } else {
+        7
+    };
     thread::sleep(Duration::from_secs(tail_wait_s));
     let _ = guest_cmd(
         &vbox,
