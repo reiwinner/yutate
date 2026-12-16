@@ -9,12 +9,14 @@ use crate::scroll::InertialScroller;
 use crate::types::{Point, Rect};
 
 const DRAG_THRESHOLD_DIP: f32 = 10.0;
+const LONG_PRESS_MS: u128 = 550;
 const SCROLLBAR_W: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListEvent {
     None,
     Clicked(usize),
+    LongPressed(usize),
     LoadMore,
 }
 
@@ -28,6 +30,8 @@ pub struct VerticalList<T> {
     hovered_idx: Option<usize>,
     pressed_idx: Option<usize>,
     press_pos: Point,
+    press_started: Option<Instant>,
+    long_press_fired: bool,
     drag_moved: bool,
     active_pointer_id: Option<u32>,
     has_more: bool,
@@ -45,6 +49,8 @@ impl<T> VerticalList<T> {
             hovered_idx: None,
             pressed_idx: None,
             press_pos: Point::default(),
+            press_started: None,
+            long_press_fired: false,
             drag_moved: false,
             active_pointer_id: None,
             has_more: false,
@@ -81,6 +87,38 @@ impl<T> VerticalList<T> {
         &self.items
     }
 
+    pub fn items_mut(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+
+    /// Диапазон индексов строк, видимых в текущем окне списка.
+    pub fn visible_index_range(&self) -> std::ops::Range<usize> {
+        if self.bounds.is_empty() || self.items.is_empty() {
+            return 0..0;
+        }
+        let pitch = self.row_pitch();
+        let scroll_y = self.scroller.offset_x();
+        let first = ((scroll_y / pitch).floor().max(0.0) as usize).min(self.items.len());
+        let last = (((scroll_y + self.bounds.height) / pitch).ceil().max(0.0) as usize)
+            .min(self.items.len());
+        first..last
+    }
+
+    pub fn hovered_index(&self) -> Option<usize> {
+        self.hovered_idx
+    }
+
+    /// Прямоугольник строки `idx` в координатах страницы (DIP).
+    pub fn row_rect(&self, idx: usize) -> Option<Rect> {
+        if idx >= self.items.len() || self.bounds.is_empty() {
+            return None;
+        }
+        let pitch = self.row_pitch();
+        let y = self.bounds.y + idx as f32 * pitch - self.scroller.offset_x();
+        let item_w = (self.bounds.width - SCROLLBAR_W - 8.0).max(40.0);
+        Some(Rect::new(self.bounds.x, y, item_w, self.item_height))
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -104,6 +142,10 @@ impl<T> VerticalList<T> {
 
     pub fn is_moving(&self) -> bool {
         self.scroller.is_moving()
+            || (self.pressed_idx.is_some()
+                && self.press_started.is_some()
+                && !self.drag_moved
+                && !self.long_press_fired)
     }
 
     fn row_pitch(&self) -> f32 {
@@ -154,15 +196,35 @@ impl<T> VerticalList<T> {
         false
     }
 
-    /// Продвигает инерционную прокрутку. Возвращает `(animating, event)`.
+    /// Продвигает инерционную прокрутку и отслеживает долгое нажатие. Возвращает `(animating, event)`.
     pub fn tick(&mut self, dt_sec: f32) -> (bool, ListEvent) {
         let moving = self.scroller.step(dt_sec);
-        let ev = if self.check_load_more() {
+        let mut long_pressed = None;
+        let holding = if let (Some(idx), Some(started)) = (self.pressed_idx, self.press_started) {
+            if !self.drag_moved && !self.long_press_fired {
+                if started.elapsed().as_millis() >= LONG_PRESS_MS {
+                    self.long_press_fired = true;
+                    self.press_started = None;
+                    self.pressed_idx = None;
+                    long_pressed = Some(idx);
+                    false
+                } else {
+                    true
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let ev = if let Some(idx) = long_pressed {
+            ListEvent::LongPressed(idx)
+        } else if self.check_load_more() {
             ListEvent::LoadMore
         } else {
             ListEvent::None
         };
-        (moving, ev)
+        (moving || holding, ev)
     }
 
     /// Обрабатывает ввод. Возвращает `(handled_or_dirty, event)`.
@@ -186,7 +248,10 @@ impl<T> VerticalList<T> {
                 self.active_pointer_id = Some(*pointer_id);
                 self.press_pos = *pos;
                 self.drag_moved = false;
-                self.pressed_idx = self.hit_test(*pos);
+                self.long_press_fired = false;
+                let hit = self.hit_test(*pos);
+                self.pressed_idx = hit;
+                self.press_started = hit.map(|_| Instant::now());
                 self.scroller.on_drag_start(pos.y, Instant::now());
                 (true, ListEvent::None)
             }
@@ -196,6 +261,7 @@ impl<T> VerticalList<T> {
                 if self.active_pointer_id == Some(*pointer_id) {
                     if !self.drag_moved && pos.distance_to(self.press_pos) > DRAG_THRESHOLD_DIP {
                         self.drag_moved = true;
+                        self.press_started = None;
                         self.pressed_idx = None;
                     }
                     self.scroller.on_drag_move(pos.y, Instant::now());
@@ -218,8 +284,11 @@ impl<T> VerticalList<T> {
                 ..
             } if self.active_pointer_id == Some(*pointer_id) => {
                 self.active_pointer_id = None;
+                self.press_started = None;
+                let suppressed = self.long_press_fired;
+                self.long_press_fired = false;
                 self.scroller.on_drag_end(Instant::now());
-                let clicked = if !self.drag_moved {
+                let clicked = if !self.drag_moved && !suppressed {
                     let hit = self.hit_test(*pos);
                     if hit.is_some() && hit == self.pressed_idx {
                         hit
@@ -240,6 +309,8 @@ impl<T> VerticalList<T> {
                 if self.active_pointer_id == Some(*pointer_id) =>
             {
                 self.active_pointer_id = None;
+                self.press_started = None;
+                self.long_press_fired = false;
                 self.pressed_idx = None;
                 self.scroller.on_drag_cancel();
                 (true, ListEvent::None)

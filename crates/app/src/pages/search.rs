@@ -15,10 +15,11 @@ use metro_ui::{
 use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::{ChannelCard, Item, VideoCard};
 
+use crate::pages::dearrow_ui;
 use crate::pages::search_bar::{extract_youtube_video_id, SearchBar, SearchBarAction};
 use crate::pages::video::parse_duration_text;
 use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoPage};
-use crate::services::{self, DataRequest, DataResult};
+use crate::services::{self, BrandingReady, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 202;
 const CHANNEL_STRIP_H: f32 = 66.0;
@@ -44,6 +45,9 @@ pub struct SearchPage {
     failed_more_text: String,
     status_view: StatusView,
     size: Size,
+    str_dearrow_orig_prefix: String,
+    last_dearrow_range: std::ops::Range<usize>,
+    last_hovered_tile: Option<usize>,
     selftest: Option<LiveSelftest>,
     selftest_logged_results: bool,
     selftest_video_logged_tick: Option<u32>,
@@ -78,6 +82,9 @@ impl SearchPage {
                 Some(s.search_new_query_button),
             ),
             size: Size::default(),
+            str_dearrow_orig_prefix: s.dearrow_original_prefix.to_string(),
+            last_dearrow_range: 0..0,
+            last_hovered_tile: None,
             selftest,
             selftest_logged_results: false,
             selftest_video_logged_tick: None,
@@ -129,6 +136,17 @@ impl SearchPage {
                     | FeedStatus::End
                     | FeedStatus::FailedMore(_)
             )
+    }
+
+    fn maybe_request_visible_dearrow(&mut self, ctx: &PageContext<'_>) {
+        if !self.show_grid() {
+            return;
+        }
+        let range = self.grid.visible_index_range();
+        if range != self.last_dearrow_range && !range.is_empty() {
+            self.last_dearrow_range = range;
+            dearrow_ui::request_visible_grid(ctx, &self.grid);
+        }
     }
 
     fn sync_status_view(&mut self, ctx: &PageContext<'_>) {
@@ -389,6 +407,7 @@ impl Page for SearchPage {
         self.loading_label = s.loading_label.to_string();
         self.loading_more_label = s.loading_more_label.to_string();
         self.open_channel_label = s.channel_open_button.to_string();
+        self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.search
             .set_labels(s.search_placeholder, s.search_button);
         self.retry_more_btn.set_label(s.retry_button);
@@ -398,6 +417,10 @@ impl Page for SearchPage {
             self.start_search(ctx, q);
         } else {
             self.sync_status_view(ctx);
+            if self.show_grid() {
+                self.last_dearrow_range = 0..0;
+                dearrow_ui::sync_grid_titles(ctx, &self.video_cards, &mut self.grid);
+            }
         }
 
         if let Some(st) = &self.selftest {
@@ -467,6 +490,7 @@ impl Page for SearchPage {
             self.grid.set_horizontal_padding(left, 120.0);
             self.grid
                 .layout(ctx, Rect::new(0.0, grid_top, size.width, grid_h));
+            self.maybe_request_visible_dearrow(ctx);
         } else {
             self.grid.hide(ctx);
         }
@@ -607,6 +631,27 @@ impl Page for SearchPage {
             }
         }
 
+        // Подсказка с исходным названием YouTube при наведении на плитку с заменой DeArrow.
+        if self.show_grid() && !self.search.is_dropdown_open() {
+            if let Some(idx) = self.grid.hovered_index() {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    &self.video_cards,
+                    self.grid.items(),
+                    idx,
+                ) {
+                    if let Some(r) = self.grid.tile_rect(idx) {
+                        dearrow_ui::render_original_tooltip(
+                            ctx,
+                            r,
+                            self.size,
+                            &self.str_dearrow_orig_prefix,
+                            orig,
+                        );
+                    }
+                }
+            }
+        }
+
         // Выпадающие подсказки рисуются последними поверх всего.
         self.search.render_dropdown(ctx);
     }
@@ -698,11 +743,39 @@ impl Page for SearchPage {
         }
 
         if self.show_grid() {
+            let prev_hov = self.last_hovered_tile;
             let (grid_handled, grid_ev) = self.grid.on_input(ctx, ev);
+            let new_hov = self.grid.hovered_index();
+            if new_hov != prev_hov {
+                self.last_hovered_tile = new_hov;
+                let prev_rep = prev_hov.is_some_and(|i| {
+                    dearrow_ui::original_title_if_replaced(&self.video_cards, self.grid.items(), i)
+                        .is_some()
+                });
+                let new_rep = new_hov.is_some_and(|i| {
+                    dearrow_ui::original_title_if_replaced(&self.video_cards, self.grid.items(), i)
+                        .is_some()
+                });
+                if prev_rep || new_rep {
+                    ctx.request_redraw();
+                }
+            }
+            self.maybe_request_visible_dearrow(ctx);
             match grid_ev {
                 TileGridEvent::Clicked(idx) => {
                     if let Some(card) = self.video_cards.get(idx).cloned() {
                         self.open_video(ctx, card);
+                    }
+                    return true;
+                }
+                TileGridEvent::LongPressed(idx) => {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.grid.items(),
+                        idx,
+                    ) {
+                        let orig_owned = orig.to_string();
+                        dearrow_ui::show_original_toast(ctx, &orig_owned);
                     }
                     return true;
                 }
@@ -734,6 +807,12 @@ impl Page for SearchPage {
                 self.advance_selftest(ctx);
             }
             other => {
+                if let Some(ready) = other.downcast_ref::<BrandingReady>() {
+                    if self.show_grid() {
+                        dearrow_ui::apply_to_grid(ctx, &mut self.grid, ready);
+                    }
+                    return;
+                }
                 let Some(ticket) = self.feed.pending() else {
                     return;
                 };
@@ -765,6 +844,7 @@ impl Page for SearchPage {
                             } else {
                                 self.grid.append_items(new_tiles, has_more);
                             }
+                            self.last_dearrow_range = 0..0;
                             self.loading_ring.set_active(false);
                             self.more_ring.set_active(false);
                             self.sync_status_view(ctx);
@@ -806,8 +886,22 @@ impl Page for SearchPage {
         }
         if self.show_grid() {
             let (grid_anim, ev) = self.grid.tick(ctx, dt_sec);
-            if ev == TileGridEvent::LoadMore {
-                self.trigger_load_more(ctx);
+            match ev {
+                TileGridEvent::LoadMore => self.trigger_load_more(ctx),
+                TileGridEvent::LongPressed(idx) => {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.grid.items(),
+                        idx,
+                    ) {
+                        let orig_owned = orig.to_string();
+                        dearrow_ui::show_original_toast(ctx, &orig_owned);
+                    }
+                }
+                TileGridEvent::Clicked(_) | TileGridEvent::None => {}
+            }
+            if !grid_anim {
+                self.maybe_request_visible_dearrow(ctx);
             }
             anim |= grid_anim;
         }

@@ -180,6 +180,41 @@ pub struct Strings {
     pub time_day_ago: &'static str,
     pub count_thousand: &'static str,
     pub count_million: &'static str,
+
+    // Дополнения сообщества и страница «Настройки» (Фаза 5, 5.1)
+    pub cmd_settings: &'static str,
+    pub settings_title: &'static str,
+    pub settings_section_community: &'static str,
+    pub settings_sb_title: &'static str,
+    pub settings_sb_desc: &'static str,
+    pub settings_sb_categories_heading: &'static str,
+    pub settings_mode_auto: &'static str,
+    pub settings_mode_button: &'static str,
+    pub settings_mode_mark: &'static str,
+    pub settings_mode_off: &'static str,
+    pub settings_dearrow_title: &'static str,
+    pub settings_dearrow_desc: &'static str,
+    pub settings_ryd_title: &'static str,
+    pub settings_ryd_desc: &'static str,
+    pub settings_toggle_on: &'static str,
+    pub settings_toggle_off: &'static str,
+    pub sb_cat_sponsor: &'static str,
+    pub sb_cat_selfpromo: &'static str,
+    pub sb_cat_interaction: &'static str,
+    pub sb_cat_intro: &'static str,
+    pub sb_cat_outro: &'static str,
+    pub sb_cat_preview: &'static str,
+    pub sb_cat_music_offtopic: &'static str,
+    pub sb_cat_filler: &'static str,
+    pub sb_cat_highlight: &'static str,
+    pub sb_skipped_prefix: &'static str,
+    pub sb_undo_button: &'static str,
+    pub sb_skip_button_prefix: &'static str,
+    pub sb_full_video_prefix: &'static str,
+    pub sb_muted_notice: &'static str,
+    pub ryd_source_note: &'static str,
+    pub dearrow_original_prefix: &'static str,
+    pub dearrow_badge: &'static str,
 }
 
 pub const RU: Strings = Strings {
@@ -353,6 +388,43 @@ pub const RU: Strings = Strings {
     time_day_ago: "дн. назад",
     count_thousand: "тыс.",
     count_million: "млн",
+
+    cmd_settings: "Настройки",
+    settings_title: "Настройки",
+    settings_section_community: "Дополнения сообщества",
+    settings_sb_title: "SponsorBlock",
+    settings_sb_desc:
+        "Автопропуск и отметки рекламных интеграций, саморекламы и заставок по меткам сообщества (приватный запрос по хэшу).",
+    settings_sb_categories_heading: "Поведение по категориям",
+    settings_mode_auto: "Автопропуск",
+    settings_mode_button: "Кнопка",
+    settings_mode_mark: "Отметка",
+    settings_mode_off: "Выкл.",
+    settings_dearrow_title: "DeArrow — названия без кликбейта",
+    settings_dearrow_desc:
+        "Заменяет кричащие названия видео на спокойные названия от сообщества (приватный запрос по хэшу).",
+    settings_ryd_title: "Return YouTube Dislike",
+    settings_ryd_desc:
+        "Показывает оценку числа дизлайков и соотношение оценок под видео (отправляет ID видео сервису).",
+    settings_toggle_on: "Вкл.",
+    settings_toggle_off: "Выкл.",
+    sb_cat_sponsor: "Спонсор",
+    sb_cat_selfpromo: "Самореклама",
+    sb_cat_interaction: "Подпишитесь",
+    sb_cat_intro: "Заставка",
+    sb_cat_outro: "Концовка",
+    sb_cat_preview: "Анонс / повтор",
+    sb_cat_music_offtopic: "Не музыка",
+    sb_cat_filler: "Отступление",
+    sb_cat_highlight: "Самое интересное",
+    sb_skipped_prefix: "Пропущено:",
+    sb_undo_button: "Вернуть",
+    sb_skip_button_prefix: "Пропустить:",
+    sb_full_video_prefix: "Всё видео —",
+    sb_muted_notice: "Звук приглушён (SponsorBlock)",
+    ryd_source_note: "по данным Return YouTube Dislike",
+    dearrow_original_prefix: "Исходное название:",
+    dearrow_badge: "DeArrow",
 };
 
 pub const EN: Strings = Strings {
@@ -526,6 +598,43 @@ pub const EN: Strings = Strings {
     time_day_ago: "d ago",
     count_thousand: "K",
     count_million: "M",
+
+    cmd_settings: "Settings",
+    settings_title: "Settings",
+    settings_section_community: "Community add-ons",
+    settings_sb_title: "SponsorBlock",
+    settings_sb_desc:
+        "Skip or mark sponsored segments, self-promotion and intros using community timestamps (privacy-preserving hash prefix).",
+    settings_sb_categories_heading: "Behavior by category",
+    settings_mode_auto: "Auto-skip",
+    settings_mode_button: "Button",
+    settings_mode_mark: "Mark only",
+    settings_mode_off: "Off",
+    settings_dearrow_title: "DeArrow — non-clickbait titles",
+    settings_dearrow_desc:
+        "Replaces clickbait video titles with clear community titles (privacy-preserving hash prefix).",
+    settings_ryd_title: "Return YouTube Dislike",
+    settings_ryd_desc:
+        "Shows estimated dislike count and like ratio under videos (sends the video ID to the service).",
+    settings_toggle_on: "On",
+    settings_toggle_off: "Off",
+    sb_cat_sponsor: "Sponsor",
+    sb_cat_selfpromo: "Self-promotion",
+    sb_cat_interaction: "Interaction reminder",
+    sb_cat_intro: "Intro / Intermission",
+    sb_cat_outro: "Endcards / Credits",
+    sb_cat_preview: "Preview / Recap",
+    sb_cat_music_offtopic: "Non-music section",
+    sb_cat_filler: "Filler / Tangent",
+    sb_cat_highlight: "Highlight",
+    sb_skipped_prefix: "Skipped:",
+    sb_undo_button: "Undo",
+    sb_skip_button_prefix: "Skip:",
+    sb_full_video_prefix: "Entire video —",
+    sb_muted_notice: "Audio muted (SponsorBlock)",
+    ryd_source_note: "via Return YouTube Dislike",
+    dearrow_original_prefix: "Original title:",
+    dearrow_badge: "DeArrow",
 };
 
 pub const UK: Strings = Strings {
@@ -699,6 +808,43 @@ pub const UK: Strings = Strings {
     time_day_ago: "дн. тому",
     count_thousand: "тис.",
     count_million: "млн",
+
+    cmd_settings: "Налаштування",
+    settings_title: "Налаштування",
+    settings_section_community: "Доповнення спільноти",
+    settings_sb_title: "SponsorBlock",
+    settings_sb_desc:
+        "Автопропуск і позначки рекламних інтеграцій, самореклами та заставок за мітками спільноти (приватний запит за хешем).",
+    settings_sb_categories_heading: "Поведінка за категоріями",
+    settings_mode_auto: "Автопропуск",
+    settings_mode_button: "Кнопка",
+    settings_mode_mark: "Позначка",
+    settings_mode_off: "Вимк.",
+    settings_dearrow_title: "DeArrow — назви без клікбейту",
+    settings_dearrow_desc:
+        "Замінює клікбейтні назви відео на зрозумілі назви від спільноти (приватний запит за хешем).",
+    settings_ryd_title: "Return YouTube Dislike",
+    settings_ryd_desc:
+        "Показує оцінку кількості дизлайків і співвідношення оцінок під відео (надсилає ID відео сервісу).",
+    settings_toggle_on: "Увімк.",
+    settings_toggle_off: "Вимк.",
+    sb_cat_sponsor: "Спонсор",
+    sb_cat_selfpromo: "Самореклама",
+    sb_cat_interaction: "Підпишіться",
+    sb_cat_intro: "Заставка",
+    sb_cat_outro: "Кінцівка",
+    sb_cat_preview: "Анонс / повтор",
+    sb_cat_music_offtopic: "Не музика",
+    sb_cat_filler: "Відступ",
+    sb_cat_highlight: "Найцікавіше",
+    sb_skipped_prefix: "Пропущено:",
+    sb_undo_button: "Повернути",
+    sb_skip_button_prefix: "Пропустити:",
+    sb_full_video_prefix: "Усе відео —",
+    sb_muted_notice: "Звук вимкнено (SponsorBlock)",
+    ryd_source_note: "за даними Return YouTube Dislike",
+    dearrow_original_prefix: "Оригінальна назва:",
+    dearrow_badge: "DeArrow",
 };
 
 impl Strings {
@@ -727,6 +873,22 @@ impl Strings {
             "player_error_format" => self.player_error_format,
             "player_error_generic" => self.player_error_generic,
             _ => self.error_extract_generic,
+        }
+    }
+
+    /// Название категории SponsorBlock по ключу `Category::l10n_key()`.
+    pub fn sponsor_category_name(&self, key: &str) -> &'static str {
+        match key {
+            "sb_cat_sponsor" => self.sb_cat_sponsor,
+            "sb_cat_selfpromo" => self.sb_cat_selfpromo,
+            "sb_cat_interaction" => self.sb_cat_interaction,
+            "sb_cat_intro" => self.sb_cat_intro,
+            "sb_cat_outro" => self.sb_cat_outro,
+            "sb_cat_preview" => self.sb_cat_preview,
+            "sb_cat_music_offtopic" => self.sb_cat_music_offtopic,
+            "sb_cat_filler" => self.sb_cat_filler,
+            "sb_cat_highlight" => self.sb_cat_highlight,
+            _ => self.sb_cat_sponsor,
         }
     }
 }

@@ -150,12 +150,14 @@ Commands:
       --shell-selftest      Run 1.B3 shell navigation self-test (search, channel, playlist, history)
       --video-selftest      Run 1.A3 video page self-test (search, play, seek, quality, fullscreen, history, 10x leak)
       --video-selftest-cycles=<n>  Override transition cycles for --video-selftest (default: 10)
+      --extras-selftest[=<id>]  Run 5.1 community add-ons self-test (SponsorBlock, RYD, DeArrow, Settings)
       --legacy-hub          Run Phase 0.8 60-tile hub prototype (for A/B comparison)
       --cli=<args>          Run headless CLI mode with stdout/stderr saved to target/vm-run/yutate-cli.log
       --tools=<dir>         Copy local directory to tools\\ next to yutate.exe in VM
       --oauth[=<file>]      Copy OAuth client JSON (default: oauth.local.json) to oauth.json next to yutate.exe in VM
       --open-login          Open Google QR sign-in page on launch
       --open-subscriptions  Open All Subscriptions page on launch (when signed in)
+      --open-settings       Open Settings page on launch
       --exit-after-ms=<ms>  Override automatic exit timeout for GUI launch
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
@@ -330,6 +332,9 @@ fn main() -> ExitCode {
                             opts.video_selftest_cycles = s.parse::<u32>().ok();
                         }
                     }
+                    "--extras-selftest" => {
+                        opts.extras_selftest = Some(String::new());
+                    }
                     "--legacy-hub" => opts.legacy_hub = true,
                     "--no-restore" => opts.no_restore = true,
                     "--gui" => opts.gui = true,
@@ -348,6 +353,7 @@ fn main() -> ExitCode {
                     }
                     "--open-login" => opts.open_login = true,
                     "--open-subscriptions" => opts.open_subscriptions = true,
+                    "--open-settings" => opts.open_settings = true,
                     "--exit-after-ms" => {
                         if let Some(s) = it.next() {
                             opts.exit_after_ms = s.parse::<u32>().ok();
@@ -362,6 +368,8 @@ fn main() -> ExitCode {
                             opts.tools = Some(PathBuf::from(s));
                         } else if let Some(s) = other.strip_prefix("--video-selftest-cycles=") {
                             opts.video_selftest_cycles = s.parse::<u32>().ok();
+                        } else if let Some(s) = other.strip_prefix("--extras-selftest=") {
+                            opts.extras_selftest = Some(s.to_string());
                         } else if let Some(s) = other.strip_prefix("--oauth=") {
                             opts.oauth = Some(PathBuf::from(s));
                         } else if let Some(s) = other.strip_prefix("--exit-after-ms=") {

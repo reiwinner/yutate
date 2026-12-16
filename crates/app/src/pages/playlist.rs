@@ -13,8 +13,9 @@ use metro_ui::{
 use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::{Item, VideoCard};
 
+use crate::pages::dearrow_ui;
 use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoPage};
-use crate::services::{self, DataRequest, DataResult};
+use crate::services::{self, BrandingReady, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 204;
 
@@ -38,6 +39,8 @@ pub struct PlaylistPage {
     video_cards: Vec<VideoCard>,
     list: VerticalList<VideoTileData>,
     size: Size,
+    str_dearrow_orig_prefix: String,
+    last_dearrow_range: std::ops::Range<usize>,
     selftest: Option<LiveSelftest>,
     selftest_logged: bool,
 }
@@ -79,6 +82,8 @@ impl PlaylistPage {
             video_cards: Vec::new(),
             list: VerticalList::new(88.0, 10.0),
             size: Size::default(),
+            str_dearrow_orig_prefix: s.dearrow_original_prefix.to_string(),
+            last_dearrow_range: 0..0,
             selftest,
             selftest_logged: false,
         }
@@ -87,12 +92,24 @@ impl PlaylistPage {
     fn start_load(&mut self, ctx: &mut PageContext<'_>) {
         self.video_cards.clear();
         self.list.set_items(Vec::new(), false);
+        self.last_dearrow_range = 0..0;
         let ticket = services::request(ctx, DataRequest::Playlist(self.playlist_id.clone()));
         self.feed.start(ticket);
         self.loading_ring.set_active(true);
         self.more_ring.set_active(false);
         ctx.set_animating(true);
         ctx.request_redraw();
+    }
+
+    fn maybe_request_visible_dearrow(&mut self, ctx: &PageContext<'_>) {
+        if self.list.is_empty() {
+            return;
+        }
+        let range = self.list.visible_index_range();
+        if range != self.last_dearrow_range && !range.is_empty() {
+            self.last_dearrow_range = range;
+            dearrow_ui::request_visible_list(ctx, &self.list);
+        }
     }
 
     fn trigger_load_more(&mut self, ctx: &mut PageContext<'_>) {
@@ -172,12 +189,17 @@ impl Page for PlaylistPage {
         let s = ctx.strings();
         self.loading_label = s.loading_label.to_string();
         self.loading_more_label = s.loading_more_label.to_string();
+        self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.retry_more_btn.set_label(s.retry_button);
 
         if *self.feed.status() == FeedStatus::Idle {
             self.start_load(ctx);
         } else {
             self.sync_status_view(ctx);
+            if !self.video_cards.is_empty() {
+                self.last_dearrow_range = 0..0;
+                let _ = dearrow_ui::sync_list_titles(ctx, &self.video_cards, &mut self.list);
+            }
         }
 
         if let Some(st) = &self.selftest {
@@ -189,7 +211,7 @@ impl Page for PlaylistPage {
 
     fn on_leave(&mut self, _ctx: &mut PageContext<'_>) {}
 
-    fn layout(&mut self, _ctx: &mut PageContext<'_>, size: Size) {
+    fn layout(&mut self, ctx: &mut PageContext<'_>, size: Size) {
         self.size = size;
         let left = page_left_margin(size.width);
         let right_pad = 48.0;
@@ -210,6 +232,7 @@ impl Page for PlaylistPage {
         let body_h = (size.height - top - 16.0).max(200.0);
         let list_w = (size.width - left - right_pad).clamp(320.0, 880.0);
         self.list.set_bounds(Rect::new(left, top, list_w, body_h));
+        self.maybe_request_visible_dearrow(ctx);
 
         let cx = size.width * 0.5;
         let cy = top + body_h * 0.45;
@@ -297,6 +320,23 @@ impl Page for PlaylistPage {
                 self.list.render(ctx, |rctx, _idx, item, rect, hov, prs| {
                     draw_compact_video_row(rctx, rect, item, hov, prs);
                 });
+                if let Some(idx) = self.list.hovered_index() {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.list.items(),
+                        idx,
+                    ) {
+                        if let Some(r) = self.list.row_rect(idx) {
+                            dearrow_ui::render_original_tooltip(
+                                ctx,
+                                r,
+                                self.size,
+                                &self.str_dearrow_orig_prefix,
+                                orig,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -347,6 +387,7 @@ impl Page for PlaylistPage {
         if !self.list.is_empty() {
             let (dirty, list_ev) = self.list.on_input(ev);
             if dirty {
+                self.maybe_request_visible_dearrow(ctx);
                 ctx.request_redraw();
                 if self.list.is_moving() {
                     ctx.set_animating(true);
@@ -357,6 +398,17 @@ impl Page for PlaylistPage {
                     if let Some(card) = self.video_cards.get(idx).cloned() {
                         let s = ctx.strings();
                         ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+                    }
+                    return true;
+                }
+                ListEvent::LongPressed(idx) => {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.list.items(),
+                        idx,
+                    ) {
+                        let orig_owned = orig.to_string();
+                        dearrow_ui::show_original_toast(ctx, &orig_owned);
                     }
                     return true;
                 }
@@ -380,6 +432,12 @@ impl Page for PlaylistPage {
                 self.advance_selftest(ctx);
             }
             other => {
+                if let Some(ready) = other.downcast_ref::<BrandingReady>() {
+                    if dearrow_ui::apply_to_list(&mut self.list, ready) {
+                        ctx.request_redraw();
+                    }
+                    return;
+                }
                 let Some(ticket) = self.feed.pending() else {
                     return;
                 };
@@ -414,6 +472,7 @@ impl Page for PlaylistPage {
                             }
                             let has_more = self.feed.next_token().is_some();
                             self.list.set_items(tiles, has_more);
+                            self.last_dearrow_range = 0..0;
                         }
                         self.loading_ring.set_active(false);
                         self.more_ring.set_active(false);
@@ -438,6 +497,7 @@ impl Page for PlaylistPage {
                             } else {
                                 self.list.append_items(tiles, has_more);
                             }
+                            self.last_dearrow_range = 0..0;
                         }
                         self.loading_ring.set_active(false);
                         self.more_ring.set_active(false);
@@ -479,11 +539,23 @@ impl Page for PlaylistPage {
         }
         let (list_anim, ev) = self.list.tick(dt_sec);
         if list_anim {
+            self.maybe_request_visible_dearrow(ctx);
             ctx.request_redraw();
             anim = true;
         }
-        if ev == ListEvent::LoadMore {
-            self.trigger_load_more(ctx);
+        match ev {
+            ListEvent::LoadMore => self.trigger_load_more(ctx),
+            ListEvent::LongPressed(idx) => {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    &self.video_cards,
+                    self.list.items(),
+                    idx,
+                ) {
+                    let orig_owned = orig.to_string();
+                    dearrow_ui::show_original_toast(ctx, &orig_owned);
+                }
+            }
+            ListEvent::Clicked(_) | ListEvent::None => {}
         }
         anim
     }

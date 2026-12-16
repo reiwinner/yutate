@@ -31,6 +31,7 @@ use shell_pages::{HomeStubOptions, HomeStubPage};
 const APP_VERSION: &str = env!("YUTATE_VERSION");
 const DEFAULT_WIDTH: i32 = 1366;
 const DEFAULT_HEIGHT: i32 = 768;
+const DEFAULT_EXTRAS_SELFTEST_VIDEO: &str = "b-MVZQAdhwE";
 
 #[derive(Debug, Default, PartialEq)]
 struct CliArgs {
@@ -57,8 +58,10 @@ struct CliArgs {
     shell_selftest_demo: bool,
     video_selftest: bool,
     video_selftest_cycles: Option<u32>,
+    extras_selftest: Option<String>,
     open_login: bool,
     open_subscriptions: bool,
+    open_settings: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -159,8 +162,12 @@ impl CliArgs {
                         args.video_selftest_cycles = n.as_ref().parse::<u32>().ok();
                     }
                 }
+                "--extras-selftest" => {
+                    args.extras_selftest = Some(DEFAULT_EXTRAS_SELFTEST_VIDEO.to_string());
+                }
                 "--open-login" => args.open_login = true,
                 "--open-subscriptions" => args.open_subscriptions = true,
+                "--open-settings" => args.open_settings = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -198,6 +205,13 @@ impl CliArgs {
                         args.qjs = Some(p.to_string());
                     } else if let Some(n) = arg.strip_prefix("--video-selftest-cycles=") {
                         args.video_selftest_cycles = n.parse::<u32>().ok();
+                    } else if let Some(vid) = arg.strip_prefix("--extras-selftest=") {
+                        let trimmed = vid.trim();
+                        args.extras_selftest = Some(if trimmed.is_empty() {
+                            DEFAULT_EXTRAS_SELFTEST_VIDEO.to_string()
+                        } else {
+                            trimmed.to_string()
+                        });
                     }
                 }
             }
@@ -593,10 +607,12 @@ fn main() {
         return;
     }
 
-    // Заранее читаем `oauth.json` и DPAPI-токены до входа в цикл окна, чтобы UI-поток не трогал диск.
+    // Заранее читаем `oauth.json`, DPAPI-токены и `settings.json` до входа в цикл окна, чтобы UI-поток не трогал диск.
     let _ = account::session();
     // После самообновления удаляем `*.old` в фоне.
     app_update::cleanup_in_background();
+
+    drop(services::settings());
 
     // Основной режим (Фаза 1, 1.B3/1.B4): однооконная оболочка Modern UI + реальные страницы YouTube.
     // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)
@@ -612,6 +628,7 @@ fn main() {
         reduced_motion: None,
         exit_after_ms: cli.exit_after_ms,
         query_memory: query_memory_snapshot,
+        open_settings: Some(|s| Box::new(pages::SettingsPage::new(s))),
     };
     let initial_page: Box<dyn Page> = if cli.shell_selftest_demo || cli.bench_scroll {
         Box::new(HomeStubPage::new(
@@ -622,7 +639,9 @@ fn main() {
             },
         ))
     } else {
-        let selftest = if cli.video_selftest {
+        let selftest = if let Some(video_id) = cli.extras_selftest.clone() {
+            Some(LiveSelftest::new_extras_flow(video_id))
+        } else if cli.video_selftest {
             Some(LiveSelftest::new_video_flow(
                 cli.video_selftest_cycles.unwrap_or(10),
             ))
@@ -637,6 +656,9 @@ fn main() {
         }
         if cli.open_subscriptions {
             home = home.with_open_subscriptions();
+        }
+        if cli.open_settings {
+            home = home.with_open_settings();
         }
         Box::new(home)
     };
@@ -728,8 +750,10 @@ mod tests {
             "--shell-selftest-demo",
             "--video-selftest",
             "--video-selftest-cycles=10",
+            "--extras-selftest=b-MVZQAdhwE",
             "--open-login",
             "--open-subscriptions",
+            "--open-settings",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -760,8 +784,10 @@ mod tests {
         assert!(cli.shell_selftest_demo);
         assert!(cli.video_selftest);
         assert_eq!(cli.video_selftest_cycles, Some(10));
+        assert_eq!(cli.extras_selftest.as_deref(), Some("b-MVZQAdhwE"));
         assert!(cli.open_login);
         assert!(cli.open_subscriptions);
+        assert!(cli.open_settings);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }

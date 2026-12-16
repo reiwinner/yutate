@@ -56,6 +56,10 @@ const MAX_RSS_CHANNELS: usize = 250;
 const RSS_CHANNEL_TIMEOUT: Duration = Duration::from_secs(8);
 /// Сколько свежих видео оставлять в ленте подписок (1.B4: 60 последних по дате).
 pub const SUBSCRIPTION_FEED_LIMIT: usize = 60;
+/// Верхний предел кэша названий DeArrow на сессию (~64 КиБ, AGENTS.md правило 4).
+pub const MAX_DEARROW_CACHE_ENTRIES: usize = 512;
+/// Максимум одновременных запросов DeArrow для плиток (карточка 5.1: ≤ 4).
+pub const MAX_DEARROW_CONCURRENCY: usize = 4;
 
 /// Что запросить.
 #[derive(Debug, Clone)]
@@ -465,9 +469,20 @@ async fn run_async(
             if !settings().dearrow_titles {
                 return Ok(DataResult::Branding(Default::default()));
             }
+            if let Some(cached_title) = cached_dearrow_title(&id) {
+                return Ok(DataResult::Branding(yt_core::extras::dearrow::Branding {
+                    title: cached_title,
+                    thumbnail_time: None,
+                }));
+            }
+            let _permit = dearrow_semaphore()
+                .acquire()
+                .await
+                .map_err(|e| extras_err(yt_core::extras::ExtrasError::Network(e.to_string())))?;
             let b = yt_core::extras::dearrow::fetch_branding(&http, &id)
                 .await
                 .map_err(extras_err)?;
+            dearrow_cache().insert(id, b.title.clone());
             Ok(DataResult::Branding(b))
         }
         DataRequest::CookieFeed(browse_id) => {
@@ -532,6 +547,154 @@ pub fn save_settings_async(ctx: &PageContext<'_>) {
 /// Сообщение «настройки записаны» (страницы могут игнорировать).
 #[derive(Debug)]
 pub struct SettingsSaved;
+
+/// Сообщение о полученном названии DeArrow для плитки в фоне.
+#[derive(Debug, Clone)]
+pub struct BrandingReady {
+    pub video_id: String,
+    pub title: String,
+}
+
+#[derive(Default)]
+struct DeArrowCache {
+    entries: HashMap<String, Option<String>>,
+    order: VecDeque<String>,
+    in_flight: HashSet<String>,
+}
+
+impl DeArrowCache {
+    fn get(&self, id: &str) -> Option<Option<String>> {
+        self.entries.get(id).cloned()
+    }
+
+    fn insert(&mut self, id: String, title: Option<String>) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.entries.entry(id.clone()) {
+            e.insert(title);
+            return;
+        }
+        while self.entries.len() >= MAX_DEARROW_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id.clone());
+        self.entries.insert(id, title);
+    }
+
+    fn begin_fetch(&mut self, id: &str) -> bool {
+        if id.is_empty() || self.entries.contains_key(id) || self.in_flight.contains(id) {
+            return false;
+        }
+        self.in_flight.insert(id.to_string());
+        true
+    }
+
+    fn finish_fetch(&mut self, id: &str, title: Option<Option<String>>) {
+        self.in_flight.remove(id);
+        if let Some(t) = title {
+            self.insert(id.to_string(), t);
+        }
+    }
+}
+
+static DEARROW_CACHE: OnceLock<Mutex<DeArrowCache>> = OnceLock::new();
+static DEARROW_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn dearrow_cache() -> MutexGuard<'static, DeArrowCache> {
+    DEARROW_CACHE
+        .get_or_init(|| Mutex::new(DeArrowCache::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+fn dearrow_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    DEARROW_SEMAPHORE.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_DEARROW_CONCURRENCY)))
+}
+
+/// Кэшированное за сессию название DeArrow (`Some(Some(t))` — есть замена, `Some(None)` — замены нет, `None` — ещё не запрашивали).
+pub fn cached_dearrow_title(video_id: &str) -> Option<Option<String>> {
+    dearrow_cache().get(video_id)
+}
+
+/// Возвращает отображаемое название видео с учётом настройки и кэша DeArrow (без сетевых запросов).
+pub fn dearrow_display_title(video_id: &str, original: &str) -> String {
+    if settings().dearrow_titles {
+        if let Some(Some(t)) = cached_dearrow_title(video_id) {
+            return t;
+        }
+    }
+    original.to_string()
+}
+
+/// Запросить названия DeArrow для пачки видимых плиток: кэш на сессию, не более 4 запросов одновременно.
+/// Уведомление `BrandingReady` приходит в `Page::on_message`, только если сообщество предложило замену.
+pub fn request_dearrow_batch(ctx: &PageContext<'_>, video_ids: &[String]) {
+    if !settings().dearrow_titles || video_ids.is_empty() {
+        return;
+    }
+    let to_fetch: Vec<String> = {
+        let mut cache = dearrow_cache();
+        let mut out = Vec::new();
+        for id in video_ids {
+            if cache.begin_fetch(id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    };
+    if to_fetch.is_empty() {
+        return;
+    }
+
+    let http = ctx.http_client().clone();
+    let sender = ctx.message_sender();
+    let sem = Arc::clone(dearrow_semaphore());
+    for id in to_fetch {
+        let http = http.clone();
+        let sender = sender.clone();
+        let sem = Arc::clone(&sem);
+        ctx.tokio_handle().spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                dearrow_cache().finish_fetch(&id, None);
+                return;
+            };
+            if !settings().dearrow_titles {
+                dearrow_cache().finish_fetch(&id, None);
+                return;
+            }
+            match yt_core::extras::dearrow::fetch_branding(&http, &id).await {
+                Ok(b) => {
+                    dearrow_cache().finish_fetch(&id, Some(b.title.clone()));
+                    if let Some(title) = b.title {
+                        let _ = sender.send(AppMessage::custom(BrandingReady {
+                            video_id: id,
+                            title,
+                        }));
+                    }
+                }
+                Err(e) => {
+                    dearrow_cache().finish_fetch(&id, None);
+                    platform::logging::warn(&format!("extras dearrow: {e}"));
+                }
+            }
+        });
+    }
+}
+
+/// Сообщить SponsorBlock о сработавшем автопропуске в фоне (ошибки только в лог, UI не будит).
+pub fn report_sponsor_viewed(ctx: &PageContext<'_>, uuid: String) {
+    if uuid.is_empty() {
+        return;
+    }
+    let http = ctx.http_client().clone();
+    ctx.tokio_handle().spawn(async move {
+        if let Err(e) = yt_core::extras::sponsorblock::report_viewed(&http, &uuid).await {
+            platform::logging::warn(&format!("extras sponsorblock report_viewed: {e}"));
+        }
+    });
+}
 
 fn require_signed_in() -> Result<Arc<AuthSession>, DataError> {
     let session = account::session().ok_or_else(|| DataError::from(AuthError::NotConfigured))?;
@@ -977,11 +1140,11 @@ pub fn meta_line(v: &VideoCard, live_badge: &str) -> String {
         .join(" · ")
 }
 
-/// Модель `yt-core` → данные плитки `metro-ui`.
+/// Модель `yt-core` → данные плитки `metro-ui` (подставляет кэшированное название DeArrow, если включено).
 pub fn video_tile(v: &VideoCard, live_badge: &str) -> VideoTileData {
     VideoTileData {
         id: v.id.clone(),
-        title: v.title.clone(),
+        title: dearrow_display_title(&v.id, &v.title),
         channel: v.channel.name.clone(),
         meta_line: meta_line(v, live_badge),
         duration: v.duration_text.clone(),
@@ -1211,5 +1374,22 @@ mod tests {
         let q = DataError::from(AuthError::QuotaExceeded);
         assert!(!q.needs_relogin);
         assert_eq!(q.l10n_key, "error_quota_exceeded");
+    }
+
+    #[test]
+    fn dearrow_cache_dedups_and_enforces_limit() {
+        let mut cache = DeArrowCache::default();
+        assert!(cache.begin_fetch("vidA"));
+        assert!(!cache.begin_fetch("vidA")); // уже в полёте
+        cache.finish_fetch("vidA", Some(Some("Clean Title".into())));
+        assert!(!cache.begin_fetch("vidA")); // уже в кэше
+        assert_eq!(cache.get("vidA"), Some(Some("Clean Title".into())));
+
+        // При переполнении вытесняются самые старые записи.
+        for i in 0..(MAX_DEARROW_CACHE_ENTRIES + 10) {
+            cache.insert(format!("v{i}"), None);
+        }
+        assert_eq!(cache.entries.len(), MAX_DEARROW_CACHE_ENTRIES);
+        assert_eq!(cache.get("vidA"), None);
     }
 }

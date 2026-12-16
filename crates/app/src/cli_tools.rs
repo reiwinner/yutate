@@ -765,12 +765,17 @@ fn run_extras_test(video_id: Option<String>, app_version: &str) -> i32 {
     }
     let t = Instant::now();
     match rt.block_on(dearrow::fetch_branding(&http, &id)) {
-        Ok(b) => println!(
-            "extras dearrow ok=true title={:?} thumb_time={:?} ms={}",
-            b.title,
-            b.thumbnail_time,
-            t.elapsed().as_millis()
-        ),
+        Ok(b) => {
+            println!(
+                "extras dearrow ok=true title={:?} thumb_time={:?} ms={}",
+                b.title,
+                b.thumbnail_time,
+                t.elapsed().as_millis()
+            );
+            if let Some(ts) = b.thumbnail_time {
+                probe_dearrow_thumb(&rt, &http, &id, ts);
+            }
+        }
         Err(e) => {
             failed += 1;
             println!("extras dearrow ok=false err={e}");
@@ -960,4 +965,59 @@ fn run_cookies_test(app_version: &str) -> i32 {
         }
     }
     i32::from(failed > 0)
+}
+
+fn probe_dearrow_thumb(
+    rt: &tokio::runtime::Runtime,
+    http: &reqwest::Client,
+    video_id: &str,
+    ts: f64,
+) {
+    let url = yt_core::extras::dearrow::thumbnail_url(video_id, ts);
+    let fetched = rt.block_on(async {
+        let resp = http
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+        let bytes = yt_core::net::read_capped(resp, 2 * 1024 * 1024).await?;
+        Ok::<_, String>((status, ct, bytes))
+    });
+    match fetched {
+        Ok((status, ct, bytes)) => {
+            let magic = if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+                "WEBP"
+            } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                "JPEG"
+            } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                "PNG"
+            } else {
+                "OTHER"
+            };
+            let wic_res = std::thread::spawn(move || {
+                let dec = metro_ui::WicDecoder::new_on_worker_thread()?;
+                dec.decode_scaled_pbgra(&bytes, 160, 90)
+                    .map(|b| (b.width, b.height))
+            })
+            .join()
+            .unwrap_or_else(|_| Err("wic worker panicked".into()));
+            match wic_res {
+                Ok((w, h)) => println!(
+                    "extras dearrow_thumb status={status} ct={ct} magic={magic} wic_decode=ok ({w}x{h})"
+                ),
+                Err(e) => println!(
+                    "extras dearrow_thumb status={status} ct={ct} magic={magic} wic_decode=err detail=\"{e}\""
+                ),
+            }
+        }
+        Err(e) => println!("extras dearrow_thumb fetch_err=\"{e}\""),
+    }
 }
