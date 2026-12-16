@@ -18,12 +18,15 @@ use metro_ui::{
 use yt_core::VideoCard;
 
 use crate::account;
+use crate::pages::dearrow_ui;
 use crate::pages::search_bar::{extract_youtube_video_id, SearchBar, SearchBarAction};
 use crate::pages::{
-    page_left_margin, LiveSelftest, LoginPage, SearchPage, SelftestStep, SubscriptionsPage,
-    VideoPage,
+    page_left_margin, LiveSelftest, LoginPage, SearchPage, SelftestStep, SettingsPage,
+    SubscriptionsPage, VideoPage,
 };
-use crate::services::{self, DataRequest, DataResult, EngineUpdateReply, SubscriptionFeedData};
+use crate::services::{
+    self, BrandingReady, DataRequest, DataResult, EngineUpdateReply, SubscriptionFeedData,
+};
 
 const RECENT_LIMIT: usize = 60;
 const SELFTEST_TIMER_ID: u32 = 201;
@@ -97,6 +100,10 @@ pub struct HomePage {
     size: Size,
     open_login_once: bool,
     open_subscriptions_once: bool,
+    open_settings_once: bool,
+    str_dearrow_orig_prefix: String,
+    last_dearrow_range: std::ops::Range<usize>,
+    last_hovered_tile: Option<usize>,
     selftest: Option<LiveSelftest>,
     selftest_typed: bool,
     selftest_logged_suggest: bool,
@@ -147,6 +154,10 @@ impl HomePage {
             size: Size::default(),
             open_login_once: false,
             open_subscriptions_once: false,
+            open_settings_once: false,
+            str_dearrow_orig_prefix: s.dearrow_original_prefix.to_string(),
+            last_dearrow_range: 0..0,
+            last_hovered_tile: None,
             selftest,
             selftest_typed: false,
             selftest_logged_suggest: false,
@@ -165,6 +176,31 @@ impl HomePage {
     pub fn with_open_subscriptions(mut self) -> Self {
         self.open_subscriptions_once = true;
         self
+    }
+
+    /// Открыть страницу «Настройки» сразу при первом показе главной (флаг `--open-settings` для проверки).
+    pub fn with_open_settings(mut self) -> Self {
+        self.open_settings_once = true;
+        self
+    }
+
+    fn active_cards(&self) -> &[VideoCard] {
+        if self.signed_in && self.active_tab == HomeTab::Subscriptions {
+            &self.sub_videos
+        } else {
+            &self.recent_cards
+        }
+    }
+
+    fn maybe_request_visible_dearrow(&mut self, ctx: &PageContext<'_>) {
+        if !self.show_grid() {
+            return;
+        }
+        let range = self.grid.visible_index_range();
+        if range != self.last_dearrow_range && !range.is_empty() {
+            self.last_dearrow_range = range;
+            dearrow_ui::request_visible_grid(ctx, &self.grid);
+        }
     }
 
     fn update_all_subs_button_label(&mut self) {
@@ -257,6 +293,8 @@ impl HomePage {
                 );
             } else {
                 self.grid.set_items(self.recent_tiles.clone(), false);
+                self.last_dearrow_range = 0..0;
+                dearrow_ui::sync_grid_titles(ctx, &self.recent_cards, &mut self.grid);
             }
             return;
         }
@@ -290,6 +328,8 @@ impl HomePage {
                     }
                 } else {
                     self.grid.set_items(self.sub_tiles.clone(), false);
+                    self.last_dearrow_range = 0..0;
+                    dearrow_ui::sync_grid_titles(ctx, &self.sub_videos, &mut self.grid);
                 }
             }
             SubFeedState::Error {
@@ -491,6 +531,25 @@ impl HomePage {
                     self.open_search(ctx, "космос".to_string());
                 }
             }
+            SelftestStep::ExtrasOpenVideo if ticks >= 2 => {
+                if let Some(vid) = st.extras_video_id() {
+                    let card = VideoCard {
+                        id: vid,
+                        title: String::new(),
+                        channel: yt_core::ChannelRef::default(),
+                        duration_text: String::new(),
+                        views_text: String::new(),
+                        published_text: String::new(),
+                        is_live: false,
+                    };
+                    st.set_step(SelftestStep::ExtrasWaitVideo);
+                    let s = ctx.strings();
+                    ctx.navigate(Box::new(VideoPage::new(s, card, Some(st))));
+                } else {
+                    st.finish_extras_flow(false);
+                    ctx.request_exit();
+                }
+            }
             SelftestStep::Done if ticks >= 6 => {
                 ctx.request_exit();
             }
@@ -513,6 +572,7 @@ impl Page for HomePage {
         self.subs_loading_label = s.subs_loading.to_string();
         self.sign_out_title = s.account_sign_out_title.to_string();
         self.sign_out_message = s.account_sign_out_message.to_string();
+        self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.search
             .set_labels(s.search_placeholder, s.search_button);
         self.confirm_sign_out_btn.set_label(s.account_sign_out);
@@ -543,6 +603,12 @@ impl Page for HomePage {
                 self.open_all_subscriptions(ctx);
                 return;
             }
+        }
+        if self.open_settings_once {
+            self.open_settings_once = false;
+            let s = ctx.strings();
+            ctx.navigate(Box::new(SettingsPage::new(s)));
+            return;
         }
 
         if self.selftest.is_some() {
@@ -623,6 +689,7 @@ impl Page for HomePage {
             self.grid.set_horizontal_padding(left, 120.0);
             self.grid
                 .layout(ctx, Rect::new(0.0, body_top, size.width, body_h));
+            self.maybe_request_visible_dearrow(ctx);
         } else {
             self.grid.hide(ctx);
         }
@@ -755,6 +822,27 @@ impl Page for HomePage {
                 TextAlign::Leading,
                 false,
             );
+        }
+
+        // Подсказка с исходным названием YouTube при наведении на плитку с заменой DeArrow.
+        if self.show_grid() && !self.confirm_sign_out && !self.search.is_dropdown_open() {
+            if let Some(idx) = self.grid.hovered_index() {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    self.active_cards(),
+                    self.grid.items(),
+                    idx,
+                ) {
+                    if let Some(r) = self.grid.tile_rect(idx) {
+                        dearrow_ui::render_original_tooltip(
+                            ctx,
+                            r,
+                            self.size,
+                            &self.str_dearrow_orig_prefix,
+                            orig,
+                        );
+                    }
+                }
+            }
         }
 
         // Подсказки поиска рисуются поверх секции и retained-сетки плиток.
@@ -948,18 +1036,45 @@ impl Page for HomePage {
         }
 
         // 5. Горизонтальная сетка плиток (подписки или история).
+        let prev_hov = self.last_hovered_tile;
         let (grid_handled, grid_ev) = self.grid.on_input(ctx, ev);
-        if let TileGridEvent::Clicked(idx) = grid_ev {
-            let card = if self.signed_in && self.active_tab == HomeTab::Subscriptions {
-                self.sub_videos.get(idx).cloned()
-            } else {
-                self.recent_cards.get(idx).cloned()
-            };
-            if let Some(card) = card {
-                let s = ctx.strings();
-                ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+        let new_hov = self.grid.hovered_index();
+        if new_hov != prev_hov {
+            self.last_hovered_tile = new_hov;
+            let prev_replaced = prev_hov.is_some_and(|i| {
+                dearrow_ui::original_title_if_replaced(self.active_cards(), self.grid.items(), i)
+                    .is_some()
+            });
+            let new_replaced = new_hov.is_some_and(|i| {
+                dearrow_ui::original_title_if_replaced(self.active_cards(), self.grid.items(), i)
+                    .is_some()
+            });
+            if prev_replaced || new_replaced {
+                ctx.request_redraw();
             }
-            return true;
+        }
+        self.maybe_request_visible_dearrow(ctx);
+        match grid_ev {
+            TileGridEvent::Clicked(idx) => {
+                let card = self.active_cards().get(idx).cloned();
+                if let Some(card) = card {
+                    let s = ctx.strings();
+                    ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+                }
+                return true;
+            }
+            TileGridEvent::LongPressed(idx) => {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    self.active_cards(),
+                    self.grid.items(),
+                    idx,
+                ) {
+                    let orig_owned = orig.to_string();
+                    dearrow_ui::show_original_toast(ctx, &orig_owned);
+                }
+                return true;
+            }
+            TileGridEvent::LoadMore | TileGridEvent::None => {}
         }
         grid_handled
     }
@@ -978,6 +1093,23 @@ impl Page for HomePage {
                 self.advance_selftest(ctx);
             }
             other => {
+                if let Some(ready) = other.downcast_ref::<BrandingReady>() {
+                    for t in &mut self.recent_tiles {
+                        if t.id == ready.video_id {
+                            t.title = ready.title.clone();
+                        }
+                    }
+                    for t in &mut self.sub_tiles {
+                        if t.id == ready.video_id {
+                            t.title = ready.title.clone();
+                        }
+                    }
+                    if self.show_grid() {
+                        dearrow_ui::apply_to_grid(ctx, &mut self.grid, ready);
+                    }
+                    return;
+                }
+
                 if let Some(upd) = other.downcast_ref::<EngineUpdateReply>() {
                     if let Ok(updater::UpdateOutcome::Updated { to, .. }) = &upd.result {
                         let prefix = ctx.strings().engine_updated_prefix;
@@ -1061,7 +1193,20 @@ impl Page for HomePage {
             anim = true;
         }
         if self.show_grid() {
-            let (grid_anim, _) = self.grid.tick(ctx, dt_sec);
+            let (grid_anim, grid_ev) = self.grid.tick(ctx, dt_sec);
+            if let TileGridEvent::LongPressed(idx) = grid_ev {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    self.active_cards(),
+                    self.grid.items(),
+                    idx,
+                ) {
+                    let orig_owned = orig.to_string();
+                    dearrow_ui::show_original_toast(ctx, &orig_owned);
+                }
+            }
+            if !grid_anim {
+                self.maybe_request_visible_dearrow(ctx);
+            }
             anim = anim || grid_anim;
         }
         anim

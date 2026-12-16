@@ -367,7 +367,7 @@ impl Page for HomeStubPage {
             TileGridEvent::LoadMore => {
                 self.trigger_load_more(ctx);
             }
-            TileGridEvent::None => {}
+            TileGridEvent::LongPressed(_) | TileGridEvent::None => {}
         }
         grid_handled
     }

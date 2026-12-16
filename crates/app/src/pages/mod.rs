@@ -12,11 +12,13 @@
 //! подсказки через `yt_core::feed::Debouncer`, тексты ошибок через `ctx.strings().error_text(..)`.
 
 pub mod channel;
+pub mod dearrow_ui;
 pub mod home;
 pub mod login;
 pub mod playlist;
 pub mod search;
 pub mod search_bar;
+pub mod settings;
 pub mod subscriptions;
 pub mod video;
 
@@ -29,6 +31,7 @@ pub use home::HomePage;
 pub use login::LoginPage;
 pub use playlist::PlaylistPage;
 pub use search::SearchPage;
+pub use settings::SettingsPage;
 pub use subscriptions::SubscriptionsPage;
 pub use video::VideoPage;
 
@@ -42,13 +45,15 @@ pub(crate) fn page_left_margin(width: f32) -> f32 {
 }
 
 /// Режим живого сквозного автотеста оболочки.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelftestMode {
     /// 1.B3: главная → подсказки → поиск → подгрузка → видео → канал → плейлист → назад → главная.
     ShellNav,
     /// 1.A3: поиск → видео 1 → перемотка → качество → полный экран → назад → видео 2 → главная (история)
     /// → повторный вход из истории (продолжение) → N переходов видео ↔ результаты (контроль памяти ≤ 10 МиБ).
     VideoFlow { leak_cycles: u32 },
+    /// 5.1: видео со SponsorBlock/DeArrow/RYD → автопропуск + «Вернуть» → кнопка саморекламы → страница «Настройки».
+    ExtrasFlow { video_id: String },
 }
 
 /// Этапы живого сквозного самотеста (`--shell-selftest` и `--video-selftest`).
@@ -85,6 +90,14 @@ pub enum SelftestStep {
     VideoLeakEnterSearch,
     VideoLeakOnSearch,
     VideoLeakInVideo,
+
+    // 5.1 (`--extras-selftest`)
+    ExtrasOpenVideo,
+    ExtrasWaitVideo,
+    ExtrasAutoSkip,
+    ExtrasUndo,
+    ExtrasSkipButton,
+    ExtrasSettings,
 
     Done,
 }
@@ -128,6 +141,15 @@ struct SelftestInner {
     leak_video_commit: Vec<f64>,
     leak_search_ws: Vec<f64>,
     leak_search_commit: Vec<f64>,
+
+    // Метрики 5.1 (`--extras-selftest`)
+    extras_video_loaded: bool,
+    extras_autoskip_ok: bool,
+    extras_undo_ok: bool,
+    extras_skip_button_ok: bool,
+    extras_ryd_ok: bool,
+    extras_dearrow_ok: bool,
+    extras_settings_saved: bool,
 }
 
 /// Необязательный драйвер живого самотеста 1.B3 / 1.A3 (в обычном режиме не создаётся — `Option::None`).
@@ -145,10 +167,15 @@ impl LiveSelftest {
         Self::with_mode(SelftestMode::VideoFlow { leak_cycles })
     }
 
+    pub fn new_extras_flow(video_id: String) -> Self {
+        Self::with_mode(SelftestMode::ExtrasFlow { video_id })
+    }
+
     fn with_mode(mode: SelftestMode) -> Self {
-        let initial_step = match mode {
+        let initial_step = match &mode {
             SelftestMode::ShellNav => SelftestStep::HomeEmpty,
             SelftestMode::VideoFlow { .. } => SelftestStep::VideoSearchSubmit,
+            SelftestMode::ExtrasFlow { .. } => SelftestStep::ExtrasOpenVideo,
         };
         Self {
             inner: Arc::new(Mutex::new(SelftestInner {
@@ -183,6 +210,13 @@ impl LiveSelftest {
                 leak_video_commit: Vec::new(),
                 leak_search_ws: Vec::new(),
                 leak_search_commit: Vec::new(),
+                extras_video_loaded: false,
+                extras_autoskip_ok: false,
+                extras_undo_ok: false,
+                extras_skip_button_ok: false,
+                extras_ryd_ok: false,
+                extras_dearrow_ok: false,
+                extras_settings_saved: false,
             })),
         }
     }
@@ -190,7 +224,7 @@ impl LiveSelftest {
     pub fn mode(&self) -> SelftestMode {
         self.inner
             .lock()
-            .map(|g| g.mode)
+            .map(|g| g.mode.clone())
             .unwrap_or(SelftestMode::ShellNav)
     }
 
@@ -382,7 +416,7 @@ impl LiveSelftest {
     pub fn leak_target_cycles(&self) -> u32 {
         match self.mode() {
             SelftestMode::VideoFlow { leak_cycles } => leak_cycles,
-            SelftestMode::ShellNav => 0,
+            SelftestMode::ShellNav | SelftestMode::ExtrasFlow { .. } => 0,
         }
     }
 
@@ -434,7 +468,7 @@ impl LiveSelftest {
 
         let target_cycles = match g.mode {
             SelftestMode::VideoFlow { leak_cycles } => leak_cycles,
-            SelftestMode::ShellNav => 0,
+            SelftestMode::ShellNav | SelftestMode::ExtrasFlow { .. } => 0,
         };
 
         // Считаем рост памяти на одинаковых видео (нечётные vs нечётные, чётные vs чётные) и на экране поиска после `go_back`.
@@ -531,6 +565,73 @@ impl LiveSelftest {
         }
 
         if flow_pass {
+            platform::logging::info("selftest_status=PASS");
+        } else {
+            platform::logging::warn("selftest_status=PARTIAL");
+        }
+    }
+
+    // --- Методы 5.1 (`--extras-selftest`) ---
+
+    pub fn extras_video_id(&self) -> Option<String> {
+        match self.mode() {
+            SelftestMode::ExtrasFlow { video_id } => Some(video_id),
+            _ => None,
+        }
+    }
+
+    pub fn record_extras_loaded(&self, ryd_ok: bool, dearrow_ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.extras_video_loaded = true;
+            g.extras_ryd_ok = ryd_ok;
+            g.extras_dearrow_ok = dearrow_ok;
+        }
+    }
+
+    pub fn record_extras_autoskip(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.extras_autoskip_ok = ok;
+        }
+    }
+
+    pub fn record_extras_undo(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.extras_undo_ok = ok;
+        }
+    }
+
+    pub fn record_extras_skip_button(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.extras_skip_button_ok = ok;
+        }
+    }
+
+    pub fn finish_extras_flow(&self, settings_saved: bool) {
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        if g.step == SelftestStep::Done {
+            return;
+        }
+        g.step = SelftestStep::Done;
+        g.extras_settings_saved = settings_saved;
+        let pass = g.extras_video_loaded
+            && g.extras_autoskip_ok
+            && g.extras_undo_ok
+            && g.extras_skip_button_ok
+            && g.extras_ryd_ok
+            && g.extras_settings_saved;
+        platform::logging::info(&format!(
+            "extras_selftest_summary loaded={} autoskip={} undo={} skip_btn={} ryd={} dearrow={} settings_saved={}",
+            g.extras_video_loaded,
+            g.extras_autoskip_ok,
+            g.extras_undo_ok,
+            g.extras_skip_button_ok,
+            g.extras_ryd_ok,
+            g.extras_dearrow_ok,
+            g.extras_settings_saved
+        ));
+        if pass {
             platform::logging::info("selftest_status=PASS");
         } else {
             platform::logging::warn("selftest_status=PARTIAL");

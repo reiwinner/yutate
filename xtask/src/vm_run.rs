@@ -21,12 +21,14 @@ pub struct VmRunOptions {
     pub shell_selftest: bool,
     pub video_selftest: bool,
     pub video_selftest_cycles: Option<u32>,
+    pub extras_selftest: Option<String>,
     pub legacy_hub: bool,
     pub cli: Option<String>,
     pub tools: Option<PathBuf>,
     pub oauth: Option<PathBuf>,
     pub open_login: bool,
     pub open_subscriptions: bool,
+    pub open_settings: bool,
     pub exit_after_ms: Option<u32>,
     pub no_restore: bool,
     pub gui: bool,
@@ -44,12 +46,14 @@ impl Default for VmRunOptions {
             shell_selftest: false,
             video_selftest: false,
             video_selftest_cycles: None,
+            extras_selftest: None,
             legacy_hub: false,
             cli: None,
             tools: None,
             oauth: None,
             open_login: false,
             open_subscriptions: false,
+            open_settings: false,
             exit_after_ms: None,
             no_restore: false,
             gui: false,
@@ -405,6 +409,12 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         "cli"
     } else if opts.probe_net {
         "probe-net"
+    } else if opts.extras_selftest.is_some() {
+        if opts.warp {
+            "extras-selftest-warp-9_3"
+        } else {
+            "extras-selftest-default-9_3"
+        }
     } else if opts.video_selftest {
         if opts.warp {
             "video-selftest-warp-9_3"
@@ -415,6 +425,8 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         "login"
     } else if opts.open_subscriptions {
         "subscriptions"
+    } else if opts.open_settings {
+        "settings"
     } else if opts.shell_selftest {
         if opts.warp {
             "selftest-warp-9_3"
@@ -688,14 +700,26 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
             extra_flags.push_str(&format!(" --video-selftest-cycles={c}"));
         }
     }
+    if let Some(vid) = opts.extras_selftest.as_deref() {
+        if vid.is_empty() {
+            extra_flags.push_str(" --extras-selftest");
+        } else {
+            extra_flags.push_str(&format!(" --extras-selftest={vid}"));
+        }
+    }
     if opts.open_login {
         extra_flags.push_str(" --open-login");
     }
     if opts.open_subscriptions {
         extra_flags.push_str(" --open-subscriptions");
     }
+    if opts.open_settings {
+        extra_flags.push_str(" --open-settings");
+    }
     let exit_ms = opts.exit_after_ms.unwrap_or(if opts.video_selftest {
         210_000
+    } else if opts.extras_selftest.is_some() {
+        150_000
     } else if opts.shell_selftest {
         42_000
     } else if opts.bench_scroll {
@@ -745,9 +769,18 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
     let _ = fs::remove_file(&host_log_path);
 
-    if opts.shell_selftest || opts.video_selftest {
-        // В режиме живого самотеста 1.B3 / 1.A3 опрашиваем лог в ВМ и снимаем экран на каждом этапе.
-        let stages: &[&str] = if opts.video_selftest {
+    if opts.shell_selftest || opts.video_selftest || opts.extras_selftest.is_some() {
+        // В режиме живого самотеста 1.B3 / 1.A3 / 5.1 опрашиваем лог в ВМ и снимаем экран на каждом этапе.
+        let stages: &[&str] = if opts.extras_selftest.is_some() {
+            &[
+                "extras_video_loaded",
+                "extras_autoskip",
+                "extras_undo",
+                "extras_skip_button",
+                "extras_settings",
+                "extras_settings_saved",
+            ]
+        } else if opts.video_selftest {
             &[
                 "video_search_results",
                 "video_playing",
@@ -770,7 +803,13 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
                 "home_history",
             ]
         };
-        let poll_timeout_s = if opts.video_selftest { 225 } else { 52 };
+        let poll_timeout_s = if opts.video_selftest {
+            225
+        } else if opts.extras_selftest.is_some() {
+            165
+        } else {
+            52
+        };
         for stage in stages {
             let _ = fs::remove_file(out_dir.join(format!("screenshot-{suffix}-{stage}.png")));
         }
@@ -864,7 +903,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
             5
         };
         (u64::from(exit_ms) / 1000).saturating_sub(already_waited) + 3
-    } else if opts.shell_selftest || opts.video_selftest {
+    } else if opts.shell_selftest || opts.video_selftest || opts.extras_selftest.is_some() {
         3
     } else if opts.bench_scroll {
         10

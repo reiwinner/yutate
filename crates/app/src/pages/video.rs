@@ -32,11 +32,16 @@ use metro_ui::{
     PointerKind, Rect, RenderContext, Size, TextAlign, TextStyle,
 };
 use yt_core::extract::{PlayableStreams, QualityOption};
+use yt_core::extras::ryd::{self, Votes};
+use yt_core::extras::sponsorblock::{Category, Segment, SkipAction, SkipMode, SkipTracker};
+use yt_core::settings::Settings;
 use yt_core::thumbs::{video_thumb, ThumbSize};
 use yt_core::{Item, VideoCard, VideoDetails};
 
+use crate::pages::dearrow_ui;
+use crate::pages::settings::{rgb_u32_to_color, SettingsPage};
 use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestMode, SelftestStep};
-use crate::services::{self, DataRequest, DataResult, EngineUpdateReply};
+use crate::services::{self, BrandingReady, DataRequest, DataResult, EngineUpdateReply};
 
 /// Периодический таймер опроса плеера, `TapDetector`, `AutoHide` и сохранения истории (100 мс).
 const HUD_TICK_TIMER_ID: u32 = 301;
@@ -50,6 +55,10 @@ pub const RESUME_END_MARGIN_SECS: f64 = 30.0;
 pub const RESUME_MIN_POS_SECS: f64 = 1.0;
 /// Длительность показа значка перемотки «±10 с» на экране (мс).
 const SEEK_FEEDBACK_DURATION_MS: u64 = 900;
+/// Длительность показа тоста автопропуска SponsorBlock с кнопкой «Вернуть» (5 с, карточка 5.1).
+const SB_UNDO_TOAST_DURATION_MS: u64 = 5_000;
+/// Порог долгого нажатия на заголовок видео для показа исходного названия DeArrow (мс).
+const TITLE_LONG_PRESS_MS: u128 = 550;
 /// Качество по умолчанию на Windows 8.1 / Atom (D-008: 720p H.264).
 const DEFAULT_MAX_HEIGHT: u32 = 720;
 
@@ -120,6 +129,23 @@ struct VideoErrorState {
 struct SeekFeedback {
     delta_secs: f64,
     until_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+struct SkipUndoToast {
+    category: Category,
+    uuid: String,
+    undo_to_secs: f64,
+    until_ms: u64,
+}
+
+/// Целевая позиция ручного пропуска отрезка (как в `SkipTracker`: у самого конца оставляем 0.3 с).
+pub fn compute_skip_target(seg_end: f64, duration: f64) -> f64 {
+    if duration > 0.0 && seg_end >= duration - 0.5 {
+        (duration - 0.3).max(0.0)
+    } else {
+        seg_end.max(0.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,10 +239,34 @@ pub struct VideoPage {
     fs_top_bar_rect: Rect,
     fs_back_btn_rect: Rect,
     title_rect: Rect,
+    full_video_badge_rect: Rect,
     meta_rect: Rect,
+    votes_rect: Rect,
     desc_preview_rect: Rect,
     right_panel_rect: Rect,
     desc_panel_body_rect: Rect,
+
+    // Дополнения сообщества (Фаза 5, 5.1): SponsorBlock, Return YouTube Dislike, DeArrow.
+    extras_settings: Settings,
+    sponsor_ticket: Option<u64>,
+    sponsor_fetched: bool,
+    skip_tracker: SkipTracker,
+    skip_undo_toast: Option<SkipUndoToast>,
+    sb_toast_rect: Rect,
+    sb_undo_btn: Button,
+    active_skip_button: Option<Segment>,
+    sb_skip_btn: Button,
+    sb_muted_player: bool,
+    votes_ticket: Option<u64>,
+    votes_fetched: bool,
+    votes: Option<Votes>,
+    branding_ticket: Option<u64>,
+    branding_fetched: bool,
+    dearrow_title: Option<String>,
+    title_hovered: bool,
+    title_press: Option<(u32, Instant)>,
+    title_long_press_fired: bool,
+    related_dearrow_last_range: std::ops::Range<usize>,
 
     // Локализованные подписи (обновляются в `on_enter`).
     lang: metro_ui::Lang,
@@ -254,6 +304,12 @@ pub struct VideoPage {
     selftest_switch_before_pos: Option<f64>,
     selftest_target_quality: Option<String>,
     selftest_leak_recorded: bool,
+    selftest_extras_logged_load: bool,
+    selftest_extras_autoskip_logged: bool,
+    selftest_extras_undo_logged: bool,
+    selftest_extras_btn_logged: bool,
+    selftest_extras_target_auto: Option<Segment>,
+    selftest_extras_target_btn: Option<Segment>,
 }
 
 impl VideoPage {
@@ -270,6 +326,14 @@ impl VideoPage {
         let desc_close_btn = Button::new("✕", ButtonStyle::Subtle);
         let error_action_btn = Button::new(s.retry_button, ButtonStyle::Accent);
         let replay_btn = Button::new(s.video_replay_button, ButtonStyle::Accent);
+        let sb_undo_btn = Button::new(s.sb_undo_button, ButtonStyle::Standard);
+        let sb_skip_btn = Button::new(s.sb_skip_button_prefix, ButtonStyle::Accent);
+        let extras_settings = services::settings().clone();
+        let initial_dearrow = if extras_settings.dearrow_titles {
+            services::cached_dearrow_title(&card.id).flatten()
+        } else {
+            None
+        };
 
         Self {
             card,
@@ -346,10 +410,33 @@ impl VideoPage {
             fs_top_bar_rect: Rect::default(),
             fs_back_btn_rect: Rect::default(),
             title_rect: Rect::default(),
+            full_video_badge_rect: Rect::default(),
             meta_rect: Rect::default(),
+            votes_rect: Rect::default(),
             desc_preview_rect: Rect::default(),
             right_panel_rect: Rect::default(),
             desc_panel_body_rect: Rect::default(),
+
+            extras_settings,
+            sponsor_ticket: None,
+            sponsor_fetched: false,
+            skip_tracker: SkipTracker::default(),
+            skip_undo_toast: None,
+            sb_toast_rect: Rect::default(),
+            sb_undo_btn,
+            active_skip_button: None,
+            sb_skip_btn,
+            sb_muted_player: false,
+            votes_ticket: None,
+            votes_fetched: false,
+            votes: None,
+            branding_ticket: None,
+            branding_fetched: initial_dearrow.is_some(),
+            dearrow_title: initial_dearrow,
+            title_hovered: false,
+            title_press: None,
+            title_long_press_fired: false,
+            related_dearrow_last_range: 0..0,
 
             lang: metro_ui::Lang::Ru,
             str_preparing: s.video_preparing.to_string(),
@@ -385,6 +472,12 @@ impl VideoPage {
             selftest_switch_before_pos: None,
             selftest_target_quality: None,
             selftest_leak_recorded: false,
+            selftest_extras_logged_load: false,
+            selftest_extras_autoskip_logged: false,
+            selftest_extras_undo_logged: false,
+            selftest_extras_btn_logged: false,
+            selftest_extras_target_auto: None,
+            selftest_extras_target_btn: None,
         }
     }
 
@@ -412,8 +505,266 @@ impl VideoPage {
         self.str_live_badge = s.live_badge.to_string();
         self.str_resumed_notice = s.video_resumed_notice.to_string();
         self.replay_btn.set_label(s.video_replay_button);
+        self.sb_undo_btn.set_label(s.sb_undo_button);
+        if let Some(seg) = &self.active_skip_button {
+            let cat = s.sponsor_category_name(seg.category.l10n_key());
+            self.sb_skip_btn
+                .set_label(format!("{} {cat}", s.sb_skip_button_prefix));
+        }
         self.sync_desc_button_label();
         self.sync_error_button_label();
+    }
+
+    fn original_title(&self) -> &str {
+        if let Some(d) = &self.details {
+            if !d.title.is_empty() {
+                return &d.title;
+            }
+        }
+        &self.card.title
+    }
+
+    fn active_dearrow_title(&self) -> Option<&str> {
+        if !self.extras_settings.dearrow_titles {
+            return None;
+        }
+        let orig = self.original_title();
+        self.dearrow_title
+            .as_deref()
+            .filter(|t| !t.is_empty() && *t != orig)
+    }
+
+    fn active_full_video_category(&self) -> Option<Category> {
+        if !self.extras_settings.sponsorblock.enabled {
+            return None;
+        }
+        self.skip_tracker
+            .full_video_label()
+            .filter(|&cat| self.extras_settings.sponsorblock.mode(cat) != SkipMode::Off)
+    }
+
+    fn has_visible_votes(&self) -> bool {
+        self.extras_settings.show_dislikes && self.votes.is_some()
+    }
+
+    fn maybe_request_related_dearrow(&mut self, ctx: &PageContext<'_>) {
+        if !self.extras_settings.dearrow_titles || self.related_list.is_empty() {
+            return;
+        }
+        let range = self.related_list.visible_index_range();
+        if range != self.related_dearrow_last_range && !range.is_empty() {
+            self.related_dearrow_last_range = range;
+            dearrow_ui::request_visible_list(ctx, &self.related_list);
+        }
+    }
+
+    fn sync_sb_overlay_rects(&mut self) {
+        let vr = self.video_rect;
+        if vr.is_empty() {
+            self.sb_toast_rect = Rect::default();
+            self.sb_undo_btn.set_rect(Rect::default());
+            self.sb_skip_btn.set_rect(Rect::default());
+            return;
+        }
+        let bottom_anchor = if self.auto_hide.is_visible() && !self.hud_bar_rect.is_empty() {
+            self.hud_bar_rect.y - 12.0
+        } else {
+            vr.bottom() - 16.0
+        };
+
+        // Кнопка ручного пропуска «Пропустить: <категория>» — справа над HUD.
+        if self.active_skip_button.is_some() {
+            let bw = (self.sb_skip_btn.label.chars().count() as f32 * 8.4 + 36.0)
+                .clamp(168.0, (vr.width * 0.52).max(170.0));
+            let bh = 42.0;
+            self.sb_skip_btn.set_rect(Rect::new(
+                vr.right() - bw - 16.0,
+                (bottom_anchor - bh).max(vr.y + 12.0),
+                bw,
+                bh,
+            ));
+        } else {
+            self.sb_skip_btn.set_rect(Rect::default());
+        }
+
+        // Тост автопропуска «Пропущено: <категория>» + кнопка «Вернуть» (5 с) — слева над HUD.
+        if let Some(toast) = &self.skip_undo_toast {
+            let s = metro_ui::strings(self.lang);
+            let msg = format!(
+                "{} {}",
+                s.sb_skipped_prefix,
+                s.sponsor_category_name(toast.category.l10n_key())
+            );
+            let undo_w = (s.sb_undo_button.chars().count() as f32 * 9.0 + 32.0).clamp(96.0, 148.0);
+            let text_w = (msg.chars().count() as f32 * 8.2 + 24.0).max(160.0);
+            let max_w = (vr.width - 32.0).max(240.0);
+            let tw = (text_w + undo_w + 26.0).clamp(270.0, max_w.min(460.0));
+            let th = 50.0;
+            let tx = vr.x + 16.0;
+            let ty = (bottom_anchor - th).max(vr.y + 12.0);
+            self.sb_toast_rect = Rect::new(tx, ty, tw, th);
+            self.sb_undo_btn.set_rect(Rect::new(
+                self.sb_toast_rect.right() - undo_w - 6.0,
+                ty + 5.0,
+                undo_w,
+                40.0,
+            ));
+        } else {
+            self.sb_toast_rect = Rect::default();
+            self.sb_undo_btn.set_rect(Rect::default());
+        }
+    }
+
+    fn undo_last_autoskip(&mut self, ctx: &mut PageContext<'_>) {
+        let Some(toast) = self.skip_undo_toast.take() else {
+            return;
+        };
+        self.skip_tracker.undo(&toast.uuid);
+        let target = clamp_seek(toast.undo_to_secs, 0.0, self.duration_secs);
+        if let Some(player) = &mut self.player {
+            let _ = player.seek(target);
+            self.position_secs = target;
+            self.poll_player(ctx);
+        }
+        platform::logging::info(&format!(
+            "video_page sponsorblock_undo id={} cat={:?} to={:.2}",
+            self.card.id, toast.category, target
+        ));
+        self.sync_sb_overlay_rects();
+        ctx.request_redraw();
+    }
+
+    fn activate_skip_button(&mut self, ctx: &mut PageContext<'_>) {
+        let Some(seg) = self.active_skip_button.take() else {
+            return;
+        };
+        let to = compute_skip_target(seg.end, self.duration_secs);
+        if let Some(player) = &mut self.player {
+            let _ = player.seek(to);
+            self.position_secs = to;
+            self.poll_player(ctx);
+        }
+        platform::logging::info(&format!(
+            "video_page sponsorblock_manual_skip id={} cat={:?} to={:.2}",
+            self.card.id, seg.category, to
+        ));
+        self.sync_sb_overlay_rects();
+        ctx.request_redraw();
+    }
+
+    fn tick_sponsorblock(&mut self, ctx: &mut PageContext<'_>, now_ms: u64) -> bool {
+        let mut need_redraw = false;
+
+        if let Some(toast) = &self.skip_undo_toast {
+            if now_ms >= toast.until_ms {
+                self.skip_undo_toast = None;
+                self.sync_sb_overlay_rects();
+                need_redraw = true;
+            }
+        }
+
+        if !self.extras_settings.sponsorblock.enabled {
+            if self.sb_muted_player {
+                self.sb_muted_player = false;
+                if let Some(p) = &mut self.player {
+                    p.set_muted(false);
+                }
+                need_redraw = true;
+            }
+            if self.active_skip_button.is_some() {
+                self.active_skip_button = None;
+                self.sync_sb_overlay_rects();
+                need_redraw = true;
+            }
+            return need_redraw;
+        }
+
+        if self.player.is_none()
+            || !self.first_frame_ready
+            || self.player_state != PlayerState::Playing
+            || self.seek_bar.is_dragging()
+            || self.duration_secs <= 0.0
+        {
+            return need_redraw;
+        }
+
+        let pos = self
+            .player
+            .as_ref()
+            .map(Player::position)
+            .unwrap_or(self.position_secs);
+        let actions =
+            self.skip_tracker
+                .tick(pos, self.duration_secs, &self.extras_settings.sponsorblock);
+        if actions.is_empty() {
+            return need_redraw;
+        }
+
+        let s = metro_ui::strings(self.lang);
+        for action in actions {
+            match action {
+                SkipAction::AutoSkip { to, segment } => {
+                    if let Some(player) = &mut self.player {
+                        let _ = player.seek(to);
+                        self.position_secs = to;
+                        self.poll_player(ctx);
+                    }
+                    services::report_sponsor_viewed(ctx, segment.uuid.clone());
+                    platform::logging::info(&format!(
+                        "video_page sponsorblock_autoskip id={} cat={:?} from={:.2} to={:.2}",
+                        self.card.id, segment.category, pos, to
+                    ));
+                    self.skip_undo_toast = Some(SkipUndoToast {
+                        category: segment.category,
+                        uuid: segment.uuid,
+                        undo_to_secs: segment.start,
+                        until_ms: now_ms.saturating_add(SB_UNDO_TOAST_DURATION_MS),
+                    });
+                    self.sync_sb_overlay_rects();
+                    need_redraw = true;
+                }
+                SkipAction::ShowButton(segment) => {
+                    let cat_name = s.sponsor_category_name(segment.category.l10n_key());
+                    self.sb_skip_btn
+                        .set_label(format!("{} {cat_name}", s.sb_skip_button_prefix));
+                    self.active_skip_button = Some(segment);
+                    self.sync_sb_overlay_rects();
+                    need_redraw = true;
+                }
+                SkipAction::HideButton => {
+                    if self.active_skip_button.take().is_some() {
+                        self.sync_sb_overlay_rects();
+                        need_redraw = true;
+                    }
+                }
+                SkipAction::Mute(should_mute) => {
+                    self.sb_muted_player = should_mute;
+                    if let Some(player) = &mut self.player {
+                        player.set_muted(should_mute);
+                    }
+                    platform::logging::info(&format!(
+                        "video_page sponsorblock_mute id={} muted={should_mute}",
+                        self.card.id
+                    ));
+                    need_redraw = true;
+                }
+            }
+        }
+        need_redraw
+    }
+
+    fn reset_sponsorblock_for_replay(&mut self) {
+        self.skip_undo_toast = None;
+        self.active_skip_button = None;
+        if self.sb_muted_player {
+            self.sb_muted_player = false;
+            if let Some(p) = &mut self.player {
+                p.set_muted(false);
+            }
+        }
+        let segs = self.skip_tracker.segments().to_vec();
+        self.skip_tracker = SkipTracker::new(segs);
+        self.sync_sb_overlay_rects();
     }
 
     fn sync_desc_button_label(&mut self) {
@@ -899,11 +1250,14 @@ impl VideoPage {
         match cmd {
             HudCommand::TogglePlay => {
                 self.auto_hide.activity(now_ms);
-                if let Some(player) = &mut self.player {
+                if self.player.is_some() {
                     if self.player_state == PlayerState::Ended {
-                        let _ = player.seek(0.0);
-                        let _ = player.play();
-                    } else {
+                        self.reset_sponsorblock_for_replay();
+                        if let Some(player) = &mut self.player {
+                            let _ = player.seek(0.0);
+                            let _ = player.play();
+                        }
+                    } else if let Some(player) = &mut self.player {
                         let _ = player.toggle_play_pause();
                     }
                     self.poll_player(ctx);
@@ -975,6 +1329,7 @@ impl VideoPage {
             HudCommand::ToggleHud => {
                 if !self.quality_menu_open && !self.seek_bar.is_dragging() {
                     self.auto_hide.toggle(now_ms);
+                    self.sync_sb_overlay_rects();
                     ctx.request_redraw();
                 }
             }
@@ -1065,6 +1420,7 @@ impl VideoPage {
             .set_rect(Rect::new(cx - rep_w * 0.5, cy - 22.0, rep_w, 44.0));
 
         self.layout_quality_popup();
+        self.sync_sb_overlay_rects();
     }
 
     fn layout_quality_popup(&mut self) {
@@ -1160,6 +1516,24 @@ impl VideoPage {
         }
 
         if self.auto_hide.tick(now_ms, self.hud_hold_visible()) {
+            self.sync_sb_overlay_rects();
+            need_redraw = true;
+        }
+
+        // Долгое нажатие на заголовок видео → показать исходное название YouTube (DeArrow).
+        if let Some((_, started)) = self.title_press {
+            if !self.title_long_press_fired && started.elapsed().as_millis() >= TITLE_LONG_PRESS_MS
+            {
+                self.title_long_press_fired = true;
+                if self.active_dearrow_title().is_some() {
+                    let orig = self.original_title().to_string();
+                    dearrow_ui::show_original_toast(ctx, &orig);
+                }
+            }
+        }
+
+        // SponsorBlock: автопропуск, кнопка пропуска, mute-отрезки и автоскрытие тоста «Вернуть» (5 с).
+        if self.tick_sponsorblock(ctx, now_ms) {
             need_redraw = true;
         }
 
@@ -1205,6 +1579,89 @@ impl VideoPage {
                 TextAlign::Center,
                 false,
             );
+        }
+
+        // 1.5. Оверлеи SponsorBlock поверх видео (видны даже при скрытом HUD).
+        let s = metro_ui::strings(self.lang);
+        if self.sb_muted_player {
+            let mw = (s.sb_muted_notice.chars().count() as f32 * 7.2 + 24.0)
+                .clamp(160.0, (vr.width - 32.0).max(160.0));
+            let mr = Rect::new(vr.right() - mw - 14.0, vr.y + 14.0, mw, 28.0);
+            ctx.fill_rect(mr, Color::from_rgba_u8(16, 16, 16, 220));
+            ctx.fill_rect(
+                Rect::new(mr.x, mr.y, 4.0, mr.height),
+                rgb_u32_to_color(Category::MusicOfftopic.color()),
+            );
+            ctx.draw_text(
+                s.sb_muted_notice,
+                Rect::new(mr.x + 10.0, mr.y + 5.0, (mr.width - 14.0).max(20.0), 18.0),
+                TextStyle::Small,
+                Color::WHITE,
+                TextAlign::Leading,
+                false,
+            );
+        }
+
+        if let Some(seg) = &self.active_skip_button {
+            if !self.sb_skip_btn.rect.is_empty() {
+                let r = self.sb_skip_btn.rect;
+                let bg = if self.sb_skip_btn.is_pressed() {
+                    theme.accent
+                } else if self.sb_skip_btn.is_hovered() {
+                    Color::from_rgba_u8(36, 36, 36, 242)
+                } else {
+                    Color::from_rgba_u8(18, 18, 18, 232)
+                };
+                ctx.fill_rect(r, bg);
+                ctx.fill_rect(
+                    Rect::new(r.x, r.y, 5.0, r.height),
+                    rgb_u32_to_color(seg.category.color()),
+                );
+                ctx.stroke_rect(
+                    r,
+                    if self.sb_skip_btn.is_hovered() || self.sb_skip_btn.is_pressed() {
+                        theme.accent
+                    } else {
+                        Color::WHITE.with_alpha(0.45)
+                    },
+                    1.5,
+                );
+                ctx.draw_text(
+                    &self.sb_skip_btn.label,
+                    Rect::new(r.x + 12.0, r.y + 11.0, (r.width - 20.0).max(20.0), 20.0),
+                    TextStyle::BodyStrong,
+                    Color::WHITE,
+                    TextAlign::Center,
+                    false,
+                );
+            }
+        }
+
+        if let Some(toast) = &self.skip_undo_toast {
+            if !self.sb_toast_rect.is_empty() {
+                let tr = self.sb_toast_rect;
+                ctx.fill_rect(tr, Color::from_rgba_u8(18, 18, 18, 240));
+                ctx.fill_rect(
+                    Rect::new(tr.x, tr.y, 5.0, tr.height),
+                    rgb_u32_to_color(toast.category.color()),
+                );
+                ctx.stroke_rect(tr, Color::WHITE.with_alpha(0.35), 1.0);
+                let msg = format!(
+                    "{} {}",
+                    s.sb_skipped_prefix,
+                    s.sponsor_category_name(toast.category.l10n_key())
+                );
+                let text_w = (self.sb_undo_btn.rect.x - tr.x - 20.0).max(60.0);
+                ctx.draw_text(
+                    &msg,
+                    Rect::new(tr.x + 14.0, tr.y + 15.0, text_w, 20.0),
+                    TextStyle::Body,
+                    Color::WHITE,
+                    TextAlign::Leading,
+                    false,
+                );
+                self.sb_undo_btn.render(ctx);
+            }
         }
 
         if !self.auto_hide.is_visible() {
@@ -1288,6 +1745,38 @@ impl VideoPage {
                     Rect::new(self.seek_bar.x, track_y, cur_w, track_h),
                     theme.accent,
                 );
+            }
+            // Отметки отрезков SponsorBlock на дорожке перемотки (`bar_marks`).
+            for (seg_start, seg_end, rgb) in self
+                .skip_tracker
+                .bar_marks(&self.extras_settings.sponsorblock)
+            {
+                let sx0 = self.seek_bar.x_for(seg_start, self.duration_secs);
+                let sx1 = self.seek_bar.x_for(seg_end, self.duration_secs);
+                let max_w = (self.seek_bar.x + self.seek_bar.width - sx0).max(0.0);
+                let sw = (sx1 - sx0).max(3.0).min(max_w);
+                if sw > 0.5 {
+                    ctx.fill_rect(
+                        Rect::new(sx0, track_y, sw, track_h),
+                        rgb_u32_to_color(rgb).with_alpha(0.92),
+                    );
+                }
+            }
+            // Точка «самое интересное» (SponsorBlock Highlight POI).
+            if self.extras_settings.sponsorblock.enabled
+                && self.extras_settings.sponsorblock.mode(Category::Highlight) != SkipMode::Off
+            {
+                if let Some(hl_secs) = self.skip_tracker.highlight() {
+                    let hx = self.seek_bar.x_for(hl_secs, self.duration_secs);
+                    let hl_col = rgb_u32_to_color(Category::Highlight.color());
+                    ctx.fill_circle(Point::new(hx, self.seek_bar.center_y), 5.0, hl_col);
+                    ctx.stroke_circle(
+                        Point::new(hx, self.seek_bar.center_y),
+                        5.0,
+                        Color::WHITE,
+                        1.5,
+                    );
+                }
             }
             let thumb_r = if self.seek_bar.is_dragging() {
                 9.0
@@ -1963,25 +2452,253 @@ impl VideoPage {
                     ctx.go_back();
                 }
             }
+            SelftestStep::ExtrasWaitVideo => {
+                if self.error.is_some() || ticks >= 280 {
+                    platform::logging::warn(&format!(
+                        "selftest_stage=extras_video_loaded failed_or_timeout id={} err={:?}",
+                        self.card.id, self.error
+                    ));
+                    st.finish_extras_flow(false);
+                    ctx.request_exit();
+                    return;
+                }
+                let extras_ready = self.sponsor_fetched
+                    && self.votes_fetched
+                    && (self.branding_fetched || !self.extras_settings.dearrow_titles);
+                if self.first_frame_ready
+                    && self.player_state == PlayerState::Playing
+                    && extras_ready
+                {
+                    if !self.selftest_extras_logged_load {
+                        self.selftest_extras_logged_load = true;
+                        self.selftest_stage_logged_tick = Some(ticks);
+                        self.auto_hide.activity(now_ms);
+                        self.sync_sb_overlay_rects();
+                        ctx.request_redraw();
+                        let marks = self
+                            .skip_tracker
+                            .bar_marks(&self.extras_settings.sponsorblock)
+                            .len();
+                        let ryd_ok = self.votes.is_some();
+                        let dearrow_ok = self.active_dearrow_title().is_some();
+                        st.record_extras_loaded(ryd_ok, dearrow_ok);
+                        // Находим первый auto-отрезок (Sponsor) и первый button-отрезок (SelfPromo/Interaction).
+                        self.selftest_extras_target_auto = self
+                            .skip_tracker
+                            .segments()
+                            .iter()
+                            .find(|s| {
+                                s.action == yt_core::extras::sponsorblock::ActionType::Skip
+                                    && self.extras_settings.sponsorblock.mode(s.category)
+                                        == SkipMode::Auto
+                                    && s.len() >= 2.0
+                            })
+                            .cloned();
+                        self.selftest_extras_target_btn = self
+                            .skip_tracker
+                            .segments()
+                            .iter()
+                            .find(|s| {
+                                s.action == yt_core::extras::sponsorblock::ActionType::Skip
+                                    && self.extras_settings.sponsorblock.mode(s.category)
+                                        == SkipMode::Button
+                                    && s.len() >= 2.0
+                            })
+                            .cloned();
+                        platform::logging::info(&format!(
+                            "selftest_stage=extras_video_loaded id={} title=\"{}\" orig=\"{}\" dearrow={} votes={:?} segs={} bar_marks={} ws_mib={:.2}",
+                            self.card.id,
+                            self.title(),
+                            self.original_title(),
+                            dearrow_ok,
+                            self.votes,
+                            self.skip_tracker.segments().len(),
+                            marks,
+                            ws_mib
+                        ));
+                    } else if ticks.saturating_sub(self.selftest_stage_logged_tick.unwrap_or(ticks))
+                        >= 10
+                    {
+                        self.selftest_stage_logged_tick = None;
+                        if let Some(seg) = self.selftest_extras_target_auto.clone() {
+                            let target = (seg.start + 1.0).min((seg.end - 0.5).max(seg.start));
+                            self.apply_hud_command(ctx, HudCommand::SeekTo(target), now_ms);
+                            st.set_step(SelftestStep::ExtrasAutoSkip);
+                        } else if let Some(seg) = self.selftest_extras_target_btn.clone() {
+                            let target = (seg.start + 1.0).min((seg.end - 0.5).max(seg.start));
+                            self.apply_hud_command(ctx, HudCommand::SeekTo(target), now_ms);
+                            st.set_step(SelftestStep::ExtrasSkipButton);
+                        } else {
+                            st.set_step(SelftestStep::ExtrasSettings);
+                            let s = ctx.strings();
+                            ctx.navigate(Box::new(SettingsPage::with_selftest(s, Some(st))));
+                        }
+                    }
+                }
+            }
+            SelftestStep::ExtrasAutoSkip => {
+                if let Some(toast) = self.skip_undo_toast.clone() {
+                    if !self.selftest_extras_autoskip_logged {
+                        self.selftest_extras_autoskip_logged = true;
+                        self.selftest_stage_logged_tick = Some(ticks);
+                        self.auto_hide.activity(now_ms);
+                        self.sync_sb_overlay_rects();
+                        ctx.request_redraw();
+                        st.record_extras_autoskip(true);
+                        platform::logging::info(&format!(
+                            "selftest_stage=extras_autoskip id={} cat={:?} pos={:.2} undo_to={:.2} ws_mib={:.2}",
+                            self.card.id, toast.category, self.position_secs, toast.undo_to_secs, ws_mib
+                        ));
+                    } else if ticks.saturating_sub(self.selftest_stage_logged_tick.unwrap_or(ticks))
+                        >= 8
+                    {
+                        self.selftest_stage_logged_tick = None;
+                        self.undo_last_autoskip(ctx);
+                        st.set_step(SelftestStep::ExtrasUndo);
+                    }
+                } else if ticks >= 80 {
+                    platform::logging::warn("selftest_stage=extras_autoskip timeout");
+                    st.record_extras_autoskip(false);
+                    st.set_step(SelftestStep::ExtrasSettings);
+                    let s = ctx.strings();
+                    ctx.navigate(Box::new(SettingsPage::with_selftest(s, Some(st))));
+                }
+            }
+            SelftestStep::ExtrasUndo => {
+                let Some(seg) = self.selftest_extras_target_auto.clone() else {
+                    st.set_step(SelftestStep::ExtrasSettings);
+                    let s = ctx.strings();
+                    ctx.navigate(Box::new(SettingsPage::with_selftest(s, Some(st))));
+                    return;
+                };
+                let back_inside = self.position_secs >= (seg.start - 3.0).max(0.0)
+                    && self.position_secs < seg.end - 1.0
+                    && self.skip_undo_toast.is_none();
+                if (back_inside && ticks >= 8) || ticks >= 32 {
+                    if !self.selftest_extras_undo_logged {
+                        self.selftest_extras_undo_logged = true;
+                        self.selftest_stage_logged_tick = Some(ticks);
+                        self.auto_hide.activity(now_ms);
+                        self.sync_sb_overlay_rects();
+                        ctx.request_redraw();
+                        st.record_extras_undo(back_inside);
+                        platform::logging::info(&format!(
+                            "selftest_stage=extras_undo id={} pos={:.2} seg_start={:.2} ok={} ws_mib={:.2}",
+                            self.card.id, self.position_secs, seg.start, back_inside, ws_mib
+                        ));
+                    } else if ticks.saturating_sub(self.selftest_stage_logged_tick.unwrap_or(ticks))
+                        >= 6
+                    {
+                        self.selftest_stage_logged_tick = None;
+                        if let Some(bseg) = self.selftest_extras_target_btn.clone() {
+                            let target = (bseg.start + 1.0).min((bseg.end - 0.5).max(bseg.start));
+                            self.apply_hud_command(ctx, HudCommand::SeekTo(target), now_ms);
+                            st.set_step(SelftestStep::ExtrasSkipButton);
+                        } else {
+                            st.set_step(SelftestStep::ExtrasSettings);
+                            let s = ctx.strings();
+                            ctx.navigate(Box::new(SettingsPage::with_selftest(s, Some(st))));
+                        }
+                    }
+                }
+            }
+            SelftestStep::ExtrasSkipButton => {
+                if let Some(seg) = self.active_skip_button.clone() {
+                    if !self.selftest_extras_btn_logged {
+                        self.selftest_extras_btn_logged = true;
+                        self.selftest_stage_logged_tick = Some(ticks);
+                        self.auto_hide.activity(now_ms);
+                        self.sync_sb_overlay_rects();
+                        ctx.request_redraw();
+                        st.record_extras_skip_button(true);
+                        platform::logging::info(&format!(
+                            "selftest_stage=extras_skip_button id={} cat={:?} pos={:.2} label=\"{}\" ws_mib={:.2}",
+                            self.card.id, seg.category, self.position_secs, self.sb_skip_btn.label, ws_mib
+                        ));
+                    } else if ticks.saturating_sub(self.selftest_stage_logged_tick.unwrap_or(ticks))
+                        >= 8
+                    {
+                        self.selftest_stage_logged_tick = None;
+                        self.activate_skip_button(ctx);
+                        st.set_step(SelftestStep::ExtrasSettings);
+                        let s = ctx.strings();
+                        ctx.navigate(Box::new(SettingsPage::with_selftest(s, Some(st))));
+                    }
+                } else if ticks >= 80 {
+                    platform::logging::warn("selftest_stage=extras_skip_button timeout");
+                    st.record_extras_skip_button(false);
+                    st.set_step(SelftestStep::ExtrasSettings);
+                    let s = ctx.strings();
+                    ctx.navigate(Box::new(SettingsPage::with_selftest(s, Some(st))));
+                }
+            }
             _ => {}
         }
+    }
+
+    fn layout_below_video(&mut self) {
+        if self.is_fullscreen || self.video_rect.is_empty() {
+            return;
+        }
+        let left = page_left_margin(self.size.width);
+        let right_pad = 40.0;
+        let usable_w = (self.size.width - left - right_pad).max(460.0);
+        let left_w = (usable_w * 0.63).clamp(360.0, 840.0);
+
+        let mut y = self.video_rect.bottom() + 8.0;
+        self.title_rect = Rect::new(left, y, left_w, 26.0);
+        y = self.title_rect.bottom() + 4.0;
+
+        if self.active_full_video_category().is_some() {
+            self.full_video_badge_rect = Rect::new(left, y, left_w, 22.0);
+            y = self.full_video_badge_rect.bottom() + 4.0;
+        } else {
+            self.full_video_badge_rect = Rect::default();
+        }
+
+        self.meta_rect = Rect::new(left, y, left_w, 20.0);
+        y = self.meta_rect.bottom() + 6.0;
+
+        if self.has_visible_votes() {
+            self.votes_rect = Rect::new(left, y, left_w, 42.0);
+            y = self.votes_rect.bottom() + 8.0;
+        } else {
+            self.votes_rect = Rect::default();
+            y += 4.0;
+        }
+
+        let ch_btn_w = (left_w * 0.50).clamp(180.0, 340.0);
+        self.open_channel_btn
+            .set_rect(Rect::new(left, y, ch_btn_w, 42.0));
+
+        let desc_btn_x = self.open_channel_btn.rect.right() + 12.0;
+        let desc_btn_w = (left_w - ch_btn_w - 12.0).clamp(150.0, 230.0);
+        self.desc_toggle_btn
+            .set_rect(Rect::new(desc_btn_x, y, desc_btn_w, 42.0));
+
+        let prev_top = y + 48.0;
+        let prev_h = (self.size.height - prev_top - 8.0).max(0.0);
+        self.desc_preview_rect = Rect::new(left, prev_top, left_w, prev_h);
     }
 }
 
 impl Page for VideoPage {
     fn title(&self) -> String {
-        if let Some(d) = &self.details {
-            if !d.title.is_empty() {
-                return d.title.clone();
-            }
-        }
-        self.card.title.clone()
+        self.active_dearrow_title()
+            .unwrap_or_else(|| self.original_title())
+            .to_string()
     }
 
     fn on_enter(&mut self, ctx: &mut PageContext<'_>) {
         self.active = true;
         self.is_fullscreen = ctx.is_fullscreen();
         self.lang = ctx.lang();
+        let new_settings = services::settings().clone();
+        if new_settings.sponsorblock != self.extras_settings.sponsorblock {
+            // Если пользователь поменял категории SponsorBlock в «Настройках», перечитаем отрезки.
+            self.sponsor_fetched = false;
+        }
+        self.extras_settings = new_settings;
         let s = ctx.strings();
         self.sync_strings(s);
 
@@ -2008,10 +2725,41 @@ impl Page for VideoPage {
             }
         }
 
-        // 2. Запрашиваем метаданные и «Далее» (InnerTube).
+        // 2. Запрашиваем метаданные и «Далее» (InnerTube), а также дополнения сообщества (5.1).
         if self.details.is_none() && self.details_ticket.is_none() {
             let ticket = services::request(ctx, DataRequest::Video(self.card.id.clone()));
             self.details_ticket = Some(ticket);
+        }
+        if self.extras_settings.sponsorblock.enabled
+            && !self.sponsor_fetched
+            && self.sponsor_ticket.is_none()
+        {
+            self.sponsor_ticket = Some(services::request(
+                ctx,
+                DataRequest::SponsorSegments(self.card.id.clone()),
+            ));
+        }
+        if self.extras_settings.show_dislikes && !self.votes_fetched && self.votes_ticket.is_none()
+        {
+            self.votes_ticket = Some(services::request(
+                ctx,
+                DataRequest::Votes(self.card.id.clone()),
+            ));
+        }
+        if self.extras_settings.dearrow_titles {
+            if let Some(cached) = services::cached_dearrow_title(&self.card.id) {
+                self.dearrow_title = cached;
+                self.branding_fetched = true;
+            } else if !self.branding_fetched && self.branding_ticket.is_none() {
+                self.branding_ticket = Some(services::request(
+                    ctx,
+                    DataRequest::Branding(self.card.id.clone()),
+                ));
+            }
+        }
+        if !self.related_cards.is_empty() {
+            self.related_dearrow_last_range = 0..0;
+            let _ = dearrow_ui::sync_list_titles(ctx, &self.related_cards, &mut self.related_list);
         }
 
         // 3. Создаём плеер и запускаем извлечение потоков сразу при открытии (не дожидаясь Play).
@@ -2042,6 +2790,12 @@ impl Page for VideoPage {
         self.pressed_hud_btn = None;
         self.pressed_quality_idx = None;
         self.desc_drag = None;
+        self.title_hovered = false;
+        self.title_press = None;
+        self.title_long_press_fired = false;
+        self.sb_muted_player = false;
+        self.skip_undo_toast = None;
+        self.active_skip_button = None;
 
         // Сохраняем текущую позицию просмотра в историю (если воспроизведение стартовало).
         self.save_history_if_started(ctx);
@@ -2107,31 +2861,13 @@ impl Page for VideoPage {
         let usable_w = (size.width - left - right_pad).max(460.0);
         let left_w = (usable_w * 0.63).clamp(360.0, 840.0);
 
-        let max_video_h = (size.height - 196.0).clamp(180.0, 480.0);
+        let max_video_h = (size.height - 232.0).clamp(180.0, 456.0);
         let video_h = (left_w * 9.0 / 16.0).min(max_video_h);
         let video_w = (video_h * 16.0 / 9.0).min(left_w);
         self.video_rect = Rect::new(left, 6.0, video_w, video_h);
 
         self.layout_hud_controls();
-
-        // Метаданные под видео.
-        let title_y = self.video_rect.bottom() + 10.0;
-        self.title_rect = Rect::new(left, title_y, left_w, 28.0);
-        self.meta_rect = Rect::new(left, title_y + 30.0, left_w, 22.0);
-
-        let btn_y = self.meta_rect.bottom() + 10.0;
-        let ch_btn_w = (left_w * 0.50).clamp(180.0, 340.0);
-        self.open_channel_btn
-            .set_rect(Rect::new(left, btn_y, ch_btn_w, 42.0));
-
-        let desc_btn_x = self.open_channel_btn.rect.right() + 12.0;
-        let desc_btn_w = (left_w - ch_btn_w - 12.0).clamp(150.0, 230.0);
-        self.desc_toggle_btn
-            .set_rect(Rect::new(desc_btn_x, btn_y, desc_btn_w, 42.0));
-
-        let prev_top = btn_y + 50.0;
-        let prev_h = (size.height - prev_top - 10.0).max(0.0);
-        self.desc_preview_rect = Rect::new(left, prev_top, left_w, prev_h);
+        self.layout_below_video();
 
         // Правая колонка («Далее» либо раскрытое описание).
         let right_x = left + left_w + col_gap;
@@ -2155,6 +2891,7 @@ impl Page for VideoPage {
             right_w,
             (size.height - 54.0).max(180.0),
         ));
+        self.maybe_request_related_dearrow(ctx);
 
         // Передаём прямоугольник видео в координатах окна (с учётом высоты шапки оболочки) в `VideoSurfaceHost`.
         if self.active {
@@ -2197,15 +2934,80 @@ impl Page for VideoPage {
             return;
         }
 
-        // 2. Метаданные под видео: название, просмотры и дата, кнопка канала, кнопка описания.
+        // 2. Метаданные под видео: название (с учётом DeArrow), метка «Всё видео — …», просмотры и дата,
+        //    дизлайки Return YouTube Dislike, кнопка канала и описание.
+        let s = metro_ui::strings(self.lang);
+        let dearrow_active = self.active_dearrow_title().is_some();
+        let title_draw_rect = if dearrow_active {
+            let badge_w = 64.0;
+            let badge_rect = Rect::new(
+                self.title_rect.right() - badge_w,
+                self.title_rect.y + 4.0,
+                badge_w,
+                18.0,
+            );
+            ctx.fill_rect(badge_rect, theme.accent.with_alpha(0.22));
+            ctx.stroke_rect(badge_rect, theme.accent.with_alpha(0.75), 1.0);
+            ctx.draw_text(
+                s.dearrow_badge,
+                Rect::new(
+                    badge_rect.x + 2.0,
+                    badge_rect.y + 1.0,
+                    badge_rect.width - 4.0,
+                    16.0,
+                ),
+                TextStyle::Badge,
+                theme.text_primary,
+                TextAlign::Center,
+                false,
+            );
+            Rect::new(
+                self.title_rect.x,
+                self.title_rect.y,
+                (self.title_rect.width - badge_w - 8.0).max(80.0),
+                self.title_rect.height,
+            )
+        } else {
+            self.title_rect
+        };
         ctx.draw_text(
             &self.title(),
-            self.title_rect,
+            title_draw_rect,
             TextStyle::Subheading,
             theme.text_primary,
             TextAlign::Leading,
             false,
         );
+
+        // Метка «Всё видео — <категория>» (SponsorBlock ActionType::Full).
+        if let Some(full_cat) = self.active_full_video_category() {
+            if !self.full_video_badge_rect.is_empty() {
+                let lbl = format!(
+                    "{} {}",
+                    s.sb_full_video_prefix,
+                    s.sponsor_category_name(full_cat.l10n_key())
+                );
+                let col = rgb_u32_to_color(full_cat.color());
+                let badge_w = (lbl.chars().count() as f32 * 7.6 + 22.0)
+                    .clamp(140.0, self.full_video_badge_rect.width);
+                let br = Rect::new(
+                    self.full_video_badge_rect.x,
+                    self.full_video_badge_rect.y,
+                    badge_w,
+                    self.full_video_badge_rect.height,
+                );
+                ctx.fill_rect(br, col.with_alpha(0.20));
+                ctx.fill_rect(Rect::new(br.x, br.y, 4.0, br.height), col);
+                ctx.draw_text(
+                    &lbl,
+                    Rect::new(br.x + 10.0, br.y + 2.0, (br.width - 14.0).max(40.0), 18.0),
+                    TextStyle::Small,
+                    theme.text_primary,
+                    TextAlign::Leading,
+                    false,
+                );
+            }
+        }
 
         let meta = if let Some(d) = &self.details {
             [
@@ -2238,6 +3040,78 @@ impl Page for VideoPage {
             TextAlign::Leading,
             false,
         );
+
+        // Лайки и дизлайки Return YouTube Dislike (геометрические значки без эмодзи + полоска `like_ratio`).
+        if self.has_visible_votes() {
+            if let Some(votes) = self.votes {
+                let vr = self.votes_rect;
+                let likes_txt = ryd::compact_count(votes.likes, s.count_thousand, s.count_million);
+                let dislikes_txt =
+                    ryd::compact_count(votes.dislikes, s.count_thousand, s.count_million);
+
+                let icon_y = vr.y + 2.0;
+                draw_thumb_icon(ctx, vr.x, icon_y, true, theme.text_primary);
+                let likes_x = vr.x + 19.0;
+                let likes_w = ctx
+                    .measure_text(&likes_txt, 140.0, TextStyle::BodyStrong, false)
+                    .width
+                    .ceil()
+                    .max(24.0);
+                ctx.draw_text(
+                    &likes_txt,
+                    Rect::new(likes_x, vr.y, likes_w + 4.0, 20.0),
+                    TextStyle::BodyStrong,
+                    theme.text_primary,
+                    TextAlign::Leading,
+                    false,
+                );
+
+                let sep_x = likes_x + likes_w + 8.0;
+                ctx.draw_text(
+                    "·",
+                    Rect::new(sep_x, vr.y, 12.0, 20.0),
+                    TextStyle::Body,
+                    theme.text_secondary,
+                    TextAlign::Center,
+                    false,
+                );
+
+                let down_icon_x = sep_x + 16.0;
+                draw_thumb_icon(ctx, down_icon_x, icon_y + 1.0, false, theme.text_secondary);
+                let dislikes_x = down_icon_x + 19.0;
+                let dislikes_w = ctx
+                    .measure_text(&dislikes_txt, 140.0, TextStyle::Body, false)
+                    .width
+                    .ceil()
+                    .max(24.0);
+                ctx.draw_text(
+                    &dislikes_txt,
+                    Rect::new(dislikes_x, vr.y, dislikes_w + 4.0, 20.0),
+                    TextStyle::Body,
+                    theme.text_secondary,
+                    TextAlign::Leading,
+                    false,
+                );
+
+                let counts_end_x = dislikes_x + dislikes_w + 6.0;
+                let bar_w = (counts_end_x - vr.x).clamp(160.0, (vr.width * 0.45).max(160.0));
+                let bar_y = vr.y + 21.0;
+                ctx.fill_rect(Rect::new(vr.x, bar_y, bar_w, 3.5), theme.border);
+                if let Some(ratio) = votes.like_ratio() {
+                    let fill_w = (bar_w * ratio.clamp(0.0, 1.0)).max(2.0);
+                    ctx.fill_rect(Rect::new(vr.x, bar_y, fill_w, 3.5), theme.accent);
+                }
+
+                ctx.draw_text(
+                    s.ryd_source_note,
+                    Rect::new(vr.x, vr.y + 26.0, vr.width, 16.0),
+                    TextStyle::Small,
+                    theme.text_secondary.with_alpha(0.85),
+                    TextAlign::Leading,
+                    false,
+                );
+            }
+        }
 
         self.open_channel_btn.render(ctx);
 
@@ -2352,6 +3226,35 @@ impl Page for VideoPage {
                     .render(ctx, |rctx, _idx, item, rect, hov, prs| {
                         draw_compact_video_row(rctx, rect, item, hov, prs);
                     });
+            }
+        }
+
+        // 4. Подсказка DeArrow с исходным названием YouTube по наведению на заголовок или строку «Далее».
+        if self.title_hovered && dearrow_active {
+            dearrow_ui::render_original_tooltip(
+                ctx,
+                self.title_rect,
+                self.size,
+                s.dearrow_original_prefix,
+                self.original_title(),
+            );
+        } else if !self.description_expanded {
+            if let Some(idx) = self.related_list.hovered_index() {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    &self.related_cards,
+                    self.related_list.items(),
+                    idx,
+                ) {
+                    if let Some(row_r) = self.related_list.row_rect(idx) {
+                        dearrow_ui::render_original_tooltip(
+                            ctx,
+                            row_r,
+                            self.size,
+                            s.dearrow_original_prefix,
+                            orig,
+                        );
+                    }
+                }
             }
         }
     }
@@ -2508,12 +3411,57 @@ impl Page for VideoPage {
                 ctx.request_redraw();
             }
             if clicked {
+                self.reset_sponsorblock_for_replay();
                 self.apply_hud_command(ctx, HudCommand::SeekTo(0.0), now_ms);
                 if let Some(p) = &mut self.player {
                     let _ = p.play();
                 }
                 self.poll_player(ctx);
                 return true;
+            }
+        }
+
+        // 4.5. Кнопки SponsorBlock поверх видео («Вернуть» на тосте и «Пропустить: …» над HUD).
+        if self.error.is_none() {
+            if self.skip_undo_toast.is_some() && !self.sb_undo_btn.rect.is_empty() {
+                let (dirty, clicked) = self.sb_undo_btn.on_input(ev);
+                if dirty {
+                    ctx.request_redraw();
+                }
+                if clicked {
+                    self.undo_last_autoskip(ctx);
+                    return true;
+                }
+                if let InputEvent::PointerDown {
+                    pos,
+                    button: PointerButton::Primary,
+                    ..
+                } = ev
+                {
+                    if self.sb_toast_rect.contains(*pos) {
+                        return true;
+                    }
+                }
+            }
+            if self.active_skip_button.is_some() && !self.sb_skip_btn.rect.is_empty() {
+                let (dirty, clicked) = self.sb_skip_btn.on_input(ev);
+                if dirty {
+                    ctx.request_redraw();
+                }
+                if clicked {
+                    self.activate_skip_button(ctx);
+                    return true;
+                }
+                if let InputEvent::PointerDown {
+                    pos,
+                    button: PointerButton::Primary,
+                    ..
+                } = ev
+                {
+                    if self.sb_skip_btn.rect.contains(*pos) {
+                        return true;
+                    }
+                }
             }
         }
 
@@ -2532,6 +3480,7 @@ impl Page for VideoPage {
                             let was_vis = self.auto_hide.is_visible();
                             self.auto_hide.activity(now_ms);
                             if !was_vis {
+                                self.sync_sb_overlay_rects();
                                 ctx.request_redraw();
                             }
                         }
@@ -2626,6 +3575,44 @@ impl Page for VideoPage {
 
         if self.is_fullscreen {
             return false;
+        }
+
+        // 5.5. Наведение и долгое нажатие на заголовок видео (подсказка исходного названия DeArrow).
+        if self.active_dearrow_title().is_some() {
+            match ev {
+                InputEvent::PointerMove { pos, .. } => {
+                    let inside = self.title_rect.contains(*pos);
+                    if inside != self.title_hovered {
+                        self.title_hovered = inside;
+                        ctx.request_redraw();
+                    }
+                    if !inside {
+                        self.title_press = None;
+                    }
+                }
+                InputEvent::PointerDown {
+                    pos,
+                    button: PointerButton::Primary,
+                    pointer_id,
+                    ..
+                } if self.title_rect.contains(*pos) => {
+                    self.title_press = Some((*pointer_id, Instant::now()));
+                    self.title_long_press_fired = false;
+                    return true;
+                }
+                InputEvent::PointerUp { pointer_id, .. }
+                | InputEvent::PointerCancel { pointer_id } => {
+                    if matches!(self.title_press, Some((pid, _)) if pid == *pointer_id) {
+                        self.title_press = None;
+                        self.title_long_press_fired = false;
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        } else if self.title_hovered {
+            self.title_hovered = false;
+            ctx.request_redraw();
         }
 
         // 6. Кнопка канала.
@@ -2731,17 +3718,32 @@ impl Page for VideoPage {
 
         let (list_dirty, list_ev) = self.related_list.on_input(ev);
         if list_dirty {
+            self.maybe_request_related_dearrow(ctx);
             ctx.request_redraw();
             if self.related_list.is_moving() {
                 ctx.set_animating(true);
             }
         }
-        if let ListEvent::Clicked(idx) = list_ev {
-            if let Some(card) = self.related_cards.get(idx).cloned() {
-                let s = ctx.strings();
-                ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+        match list_ev {
+            ListEvent::Clicked(idx) => {
+                if let Some(card) = self.related_cards.get(idx).cloned() {
+                    let s = ctx.strings();
+                    ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+                }
+                return true;
             }
-            return true;
+            ListEvent::LongPressed(idx) => {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    &self.related_cards,
+                    self.related_list.items(),
+                    idx,
+                ) {
+                    let orig_owned = orig.to_string();
+                    dearrow_ui::show_original_toast(ctx, &orig_owned);
+                }
+                return true;
+            }
+            ListEvent::LoadMore | ListEvent::None => {}
         }
         list_dirty
     }
@@ -2760,6 +3762,13 @@ impl Page for VideoPage {
             other => {
                 if other.downcast_ref::<PlayerWakeup>().is_some() {
                     self.poll_player(ctx);
+                    return;
+                }
+
+                if let Some(ready) = other.downcast_ref::<BrandingReady>() {
+                    if dearrow_ui::apply_to_list(&mut self.related_list, ready) {
+                        ctx.request_redraw();
+                    }
                     return;
                 }
 
@@ -2812,6 +3821,8 @@ impl Page for VideoPage {
                                     })
                                     .collect();
                                 self.related_list.set_items(tiles, false);
+                                self.related_dearrow_last_range = 0..0;
+                                self.maybe_request_related_dearrow(ctx);
 
                                 if !details.title.is_empty() {
                                     self.card.title = details.title.clone();
@@ -2837,6 +3848,60 @@ impl Page for VideoPage {
                                 ctx.request_redraw();
                             }
                             _ => {}
+                        }
+                        return;
+                    }
+                }
+
+                // Ответ `DataRequest::SponsorSegments`.
+                if let Some(ticket) = self.sponsor_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.sponsor_ticket = None;
+                        self.sponsor_fetched = true;
+                        if let Ok(DataResult::SponsorSegments(segs)) = reply {
+                            platform::logging::info(&format!(
+                                "video_page sponsorblock id={} segments={}",
+                                self.card.id,
+                                segs.len()
+                            ));
+                            self.skip_tracker = SkipTracker::new(segs);
+                            self.layout_below_video();
+                            ctx.request_redraw();
+                        }
+                        return;
+                    }
+                }
+
+                // Ответ `DataRequest::Votes` (Return YouTube Dislike).
+                if let Some(ticket) = self.votes_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.votes_ticket = None;
+                        self.votes_fetched = true;
+                        if let Ok(DataResult::Votes(votes)) = reply {
+                            platform::logging::info(&format!(
+                                "video_page ryd id={} votes={votes:?}",
+                                self.card.id
+                            ));
+                            self.votes = votes;
+                            self.layout_below_video();
+                            ctx.request_redraw();
+                        }
+                        return;
+                    }
+                }
+
+                // Ответ `DataRequest::Branding` (DeArrow).
+                if let Some(ticket) = self.branding_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.branding_ticket = None;
+                        self.branding_fetched = true;
+                        if let Ok(DataResult::Branding(branding)) = reply {
+                            platform::logging::info(&format!(
+                                "video_page dearrow id={} title={:?}",
+                                self.card.id, branding.title
+                            ));
+                            self.dearrow_title = branding.title;
+                            ctx.request_redraw();
                         }
                         return;
                     }
@@ -2886,13 +3951,43 @@ impl Page for VideoPage {
             anim = true;
         }
         if !self.is_fullscreen && !self.description_expanded {
-            let (list_anim, _) = self.related_list.tick(dt_sec);
+            let (list_anim, list_ev) = self.related_list.tick(dt_sec);
             if list_anim {
+                self.maybe_request_related_dearrow(ctx);
                 ctx.request_redraw();
                 anim = true;
             }
+            if let ListEvent::LongPressed(idx) = list_ev {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    &self.related_cards,
+                    self.related_list.items(),
+                    idx,
+                ) {
+                    let orig_owned = orig.to_string();
+                    dearrow_ui::show_original_toast(ctx, &orig_owned);
+                }
+            }
         }
         anim
+    }
+}
+
+/// Рисует чёткую геометрическую иконку «Нравится / Не нравится» (14×14 DIP) без зависимости от эмодзи-глифов Windows 8.1.
+fn draw_thumb_icon(ctx: &mut RenderContext<'_>, x: f32, y: f32, up: bool, col: Color) {
+    if up {
+        // Манжета слева, ладонь и поднятый большой палец.
+        ctx.fill_rect(Rect::new(x + 1.0, y + 6.0, 3.0, 7.0), col);
+        ctx.fill_rect(Rect::new(x + 5.0, y + 6.0, 7.0, 7.0), col);
+        ctx.fill_rect(Rect::new(x + 6.0, y + 2.5, 2.5, 4.0), col);
+        ctx.fill_rect(Rect::new(x + 7.5, y + 1.0, 2.0, 3.0), col);
+        ctx.fill_rect(Rect::new(x + 11.5, y + 7.0, 1.5, 5.0), col);
+    } else {
+        // Зеркально вниз: дизлайк.
+        ctx.fill_rect(Rect::new(x + 1.0, y + 1.0, 3.0, 7.0), col);
+        ctx.fill_rect(Rect::new(x + 5.0, y + 1.0, 7.0, 7.0), col);
+        ctx.fill_rect(Rect::new(x + 6.0, y + 7.5, 2.5, 4.0), col);
+        ctx.fill_rect(Rect::new(x + 7.5, y + 10.0, 2.0, 3.0), col);
+        ctx.fill_rect(Rect::new(x + 11.5, y + 2.0, 1.5, 5.0), col);
     }
 }
 
@@ -3075,5 +4170,13 @@ mod tests {
         assert_eq!(parse_duration_text("1:02:03"), Some(3723));
         assert_eq!(parse_duration_text(""), None);
         assert_eq!(parse_duration_text("LIVE"), None);
+    }
+
+    #[test]
+    fn skip_target_leaves_tail_near_end_of_video() {
+        assert!((compute_skip_target(40.5, 600.0) - 40.5).abs() < 1e-6);
+        assert!((compute_skip_target(100.0, 100.0) - 99.7).abs() < 1e-6);
+        assert!((compute_skip_target(99.8, 100.0) - 99.7).abs() < 1e-6);
+        assert_eq!(compute_skip_target(50.0, 0.0), 50.0);
     }
 }

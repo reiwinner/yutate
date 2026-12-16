@@ -17,8 +17,9 @@ use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::thumbs::{video_thumb, ThumbSize};
 use yt_core::{ChannelHeader, ChannelRef, ChannelTab, Item, PlaylistCard, VideoCard};
 
+use crate::pages::dearrow_ui;
 use crate::pages::{page_left_margin, LiveSelftest, PlaylistPage, SelftestStep, VideoPage};
-use crate::services::{self, DataRequest, DataResult};
+use crate::services::{self, BrandingReady, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 203;
 const HEADER_BLOCK_H: f32 = 74.0;
@@ -56,6 +57,9 @@ pub struct ChannelPage {
     retry_more_btn: Button,
     status_view: StatusView,
     size: Size,
+    str_dearrow_orig_prefix: String,
+    last_dearrow_range: std::ops::Range<usize>,
+    last_hovered_tile: Option<usize>,
     selftest: Option<LiveSelftest>,
     selftest_logged_videos: bool,
     selftest_logged_playlists: bool,
@@ -97,6 +101,9 @@ impl ChannelPage {
             retry_more_btn: Button::new(s.retry_button, ButtonStyle::Standard),
             status_view: StatusView::new("!", s.error_heading, "", Some(s.retry_button)),
             size: Size::default(),
+            str_dearrow_orig_prefix: s.dearrow_original_prefix.to_string(),
+            last_dearrow_range: 0..0,
+            last_hovered_tile: None,
             selftest,
             selftest_logged_videos: false,
             selftest_logged_playlists: false,
@@ -189,6 +196,17 @@ impl ChannelPage {
                     | FeedStatus::End
                     | FeedStatus::FailedMore(_)
             )
+    }
+
+    fn maybe_request_visible_dearrow(&mut self, ctx: &PageContext<'_>) {
+        if !self.show_videos_grid() {
+            return;
+        }
+        let range = self.videos_grid.visible_index_range();
+        if range != self.last_dearrow_range && !range.is_empty() {
+            self.last_dearrow_range = range;
+            dearrow_ui::request_visible_grid(ctx, &self.videos_grid);
+        }
     }
 
     fn show_playlists_list(&self) -> bool {
@@ -359,6 +377,7 @@ impl Page for ChannelPage {
         self.tab_playlists_label = s.channel_tab_playlists.to_string();
         self.loading_label = s.loading_label.to_string();
         self.loading_more_label = s.loading_more_label.to_string();
+        self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.retry_more_btn.set_label(s.retry_button);
 
         if *self.current_feed().status() == FeedStatus::Idle {
@@ -366,6 +385,10 @@ impl Page for ChannelPage {
             self.start_tab_load(ctx, tab);
         } else {
             self.sync_status_view(ctx);
+            if self.show_videos_grid() {
+                self.last_dearrow_range = 0..0;
+                dearrow_ui::sync_grid_titles(ctx, &self.video_cards, &mut self.videos_grid);
+            }
         }
 
         if let Some(st) = &self.selftest {
@@ -415,6 +438,7 @@ impl Page for ChannelPage {
             self.videos_grid.set_horizontal_padding(left, 120.0);
             self.videos_grid
                 .layout(ctx, Rect::new(0.0, top, size.width, body_h));
+            self.maybe_request_visible_dearrow(ctx);
         } else {
             self.videos_grid.hide(ctx);
         }
@@ -592,6 +616,27 @@ impl Page for ChannelPage {
                 }
             }
         }
+
+        // Подсказка с исходным названием YouTube при наведении на плитку с заменой DeArrow.
+        if self.show_videos_grid() {
+            if let Some(idx) = self.videos_grid.hovered_index() {
+                if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                    &self.video_cards,
+                    self.videos_grid.items(),
+                    idx,
+                ) {
+                    if let Some(r) = self.videos_grid.tile_rect(idx) {
+                        dearrow_ui::render_original_tooltip(
+                            ctx,
+                            r,
+                            self.size,
+                            &self.str_dearrow_orig_prefix,
+                            orig,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn on_input(&mut self, ctx: &mut PageContext<'_>, ev: &InputEvent) -> bool {
@@ -657,12 +702,48 @@ impl Page for ChannelPage {
 
         // 3. Содержимое вкладки.
         if self.show_videos_grid() {
+            let prev_hov = self.last_hovered_tile;
             let (handled, grid_ev) = self.videos_grid.on_input(ctx, ev);
+            let new_hov = self.videos_grid.hovered_index();
+            if new_hov != prev_hov {
+                self.last_hovered_tile = new_hov;
+                let prev_rep = prev_hov.is_some_and(|i| {
+                    dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.videos_grid.items(),
+                        i,
+                    )
+                    .is_some()
+                });
+                let new_rep = new_hov.is_some_and(|i| {
+                    dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.videos_grid.items(),
+                        i,
+                    )
+                    .is_some()
+                });
+                if prev_rep || new_rep {
+                    ctx.request_redraw();
+                }
+            }
+            self.maybe_request_visible_dearrow(ctx);
             match grid_ev {
                 TileGridEvent::Clicked(idx) => {
                     if let Some(card) = self.video_cards.get(idx).cloned() {
                         let s = ctx.strings();
                         ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+                    }
+                    return true;
+                }
+                TileGridEvent::LongPressed(idx) => {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.videos_grid.items(),
+                        idx,
+                    ) {
+                        let orig_owned = orig.to_string();
+                        dearrow_ui::show_original_toast(ctx, &orig_owned);
                     }
                     return true;
                 }
@@ -692,7 +773,7 @@ impl Page for ChannelPage {
                 ListEvent::LoadMore => {
                     self.trigger_load_more(ctx, ChannelTab::Playlists);
                 }
-                ListEvent::None => {}
+                ListEvent::LongPressed(_) | ListEvent::None => {}
             }
             return dirty;
         }
@@ -712,6 +793,12 @@ impl Page for ChannelPage {
                 self.advance_selftest(ctx);
             }
             other => {
+                if let Some(ready) = other.downcast_ref::<BrandingReady>() {
+                    if self.show_videos_grid() {
+                        dearrow_ui::apply_to_grid(ctx, &mut self.videos_grid, ready);
+                    }
+                    return;
+                }
                 // Проверяем ответ для вкладки «Видео».
                 if let Some(ticket) = self.videos_feed.pending() {
                     if let Some(reply) = services::take_reply(&other, ticket) {
@@ -732,6 +819,7 @@ impl Page for ChannelPage {
                                     }
                                     let has_more = self.videos_feed.next_token().is_some();
                                     self.videos_grid.set_items(tiles, has_more);
+                                    self.last_dearrow_range = 0..0;
                                 }
                             }
                             Ok(DataResult::Feed(page)) => {
@@ -750,6 +838,7 @@ impl Page for ChannelPage {
                                     } else {
                                         self.videos_grid.append_items(tiles, has_more);
                                     }
+                                    self.last_dearrow_range = 0..0;
                                 }
                             }
                             Err(e) => {
@@ -855,8 +944,22 @@ impl Page for ChannelPage {
         }
         if self.show_videos_grid() {
             let (grid_anim, ev) = self.videos_grid.tick(ctx, dt_sec);
-            if ev == TileGridEvent::LoadMore {
-                self.trigger_load_more(ctx, ChannelTab::Videos);
+            match ev {
+                TileGridEvent::LoadMore => self.trigger_load_more(ctx, ChannelTab::Videos),
+                TileGridEvent::LongPressed(idx) => {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        &self.video_cards,
+                        self.videos_grid.items(),
+                        idx,
+                    ) {
+                        let orig_owned = orig.to_string();
+                        dearrow_ui::show_original_toast(ctx, &orig_owned);
+                    }
+                }
+                TileGridEvent::Clicked(_) | TileGridEvent::None => {}
+            }
+            if !grid_anim {
+                self.maybe_request_visible_dearrow(ctx);
             }
             anim |= grid_anim;
         }

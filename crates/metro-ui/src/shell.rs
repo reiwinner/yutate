@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::graphics::{is_device_lost_error_text, GraphicsStack};
 use crate::images::{build_shared_http_client, ImageCache, ImageCacheStats};
 use crate::input::{query_ime_composition, InputEvent, Key, Modifiers, PointerButton, PointerKind};
-use crate::l10n::{self, Lang};
+use crate::l10n::{self, Lang, Strings};
 use crate::page::{
     AppMessage, CommandAction, Page, PageContext, ShellOp, UiMessageSender, WM_APP_SHELL_MESSAGE,
 };
@@ -68,6 +68,9 @@ const MI_WP_SIGNATURE_MASK: usize = 0xFFFF_FF00;
 const XBUTTON1_MASK: u16 = 0x0001;
 const GCS_COMPSTR_BIT: usize = 0x0008;
 
+/// Фабрика страницы настроек для нижней панели команд.
+pub type SettingsPageFactory = fn(&Strings) -> Box<dyn Page>;
+
 /// Конфигурация запуска однооконной оболочки Yutate.
 pub struct ShellConfig {
     pub app_version: String,
@@ -79,6 +82,8 @@ pub struct ShellConfig {
     pub reduced_motion: Option<bool>,
     pub exit_after_ms: Option<u32>,
     pub query_memory: fn() -> Option<MemorySnapshot>,
+    /// Фабрика страницы «Настройки» (пункт «Настройки» в нижней панели команд).
+    pub open_settings: Option<SettingsPageFactory>,
 }
 
 /// Итоговые метрики работы оболочки (для логов и замеров производительности).
@@ -266,6 +271,7 @@ struct ShellState {
     perf: PerfTracker,
     last_tick: Instant,
     query_memory: fn() -> Option<MemorySnapshot>,
+    open_settings: Option<SettingsPageFactory>,
     mem_first_frame: Option<MemorySnapshot>,
 }
 
@@ -376,6 +382,7 @@ impl ShellState {
             perf: PerfTracker::new(now),
             last_tick: now,
             query_memory: config.query_memory,
+            open_settings: config.open_settings,
             mem_first_frame: None,
         };
 
@@ -434,7 +441,16 @@ impl ShellState {
         let win = self.gfx.logical_size();
         let bar_y = (win.height - COMMAND_BAR_HEIGHT_DIP).max(0.0);
 
-        let mut actions = vec![
+        let mut actions = Vec::new();
+        let on_settings = self
+            .pages
+            .last()
+            .map(|p| p.is_settings_page())
+            .unwrap_or(false);
+        if self.open_settings.is_some() && !on_settings {
+            actions.push(CommandAction::new("shell:settings", "", s.cmd_settings));
+        }
+        actions.extend([
             CommandAction::new("shell:dev_report", "ZIP", s.cmd_dev_report),
             CommandAction::new(
                 "shell:fullscreen",
@@ -462,7 +478,7 @@ impl ShellState {
                     s.cmd_reduced_motion_off
                 },
             ),
-        ];
+        ]);
 
         // Дополнительные действия текущей страницы.
         let extra = self.query_page_command_actions();
@@ -1036,6 +1052,19 @@ impl ShellState {
 
     fn execute_command(&mut self, id: &str) {
         match id {
+            "shell:settings" => {
+                let on_settings = self
+                    .pages
+                    .last()
+                    .map(|p| p.is_settings_page())
+                    .unwrap_or(false);
+                if !on_settings {
+                    if let Some(factory) = self.open_settings {
+                        let page = factory(l10n::strings(self.lang));
+                        self.process_ops(vec![ShellOp::Navigate(page)]);
+                    }
+                }
+            }
             "shell:dev_report" => self.trigger_developer_report(),
             "shell:fullscreen" => self.apply_fullscreen(!self.is_fullscreen),
             "shell:theme" => {
@@ -1279,6 +1308,8 @@ impl ShellState {
                     );
                     if item.id == "shell:fullscreen" {
                         draw_fullscreen_icon(rctx, circle_center, is_fullscreen, Color::WHITE);
+                    } else if item.id == "shell:settings" {
+                        draw_settings_icon(rctx, circle_center, Color::WHITE);
                     } else {
                         rctx.draw_text(
                             &item.glyph,
@@ -1478,6 +1509,17 @@ fn draw_fullscreen_icon(
             col,
             w,
         );
+    }
+}
+
+/// Рисует геометрическую иконку «Настройки» (3 горизонтальных ползунка) без зависимости от шрифтов Win 8.1.
+fn draw_settings_icon(ctx: &mut crate::graphics::RenderContext<'_>, c: Point, col: Color) {
+    let w = 8.0;
+    let rows = [(-5.0f32, -3.0f32), (0.0f32, 3.0f32), (5.0f32, -1.5f32)];
+    for (dy, knob_dx) in rows {
+        let y = c.y + dy;
+        ctx.draw_line(Point::new(c.x - w, y), Point::new(c.x + w, y), col, 1.6);
+        ctx.fill_circle(Point::new(c.x + knob_dx, y), 2.5, col);
     }
 }
 

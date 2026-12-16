@@ -41,6 +41,7 @@ const MAX_CHUNK_POOL: usize = 8;
 const MAX_UPLOADS_PER_FRAME: usize = 4;
 const MAX_PENDING_IMAGE_UPDATES: usize = 128;
 const DRAG_THRESHOLD_DIP: f32 = 10.0;
+const LONG_PRESS_MS: u128 = 550;
 const SCROLLBAR_H: f32 = 5.0;
 const BENCH_SWEEP_SPEED_DIP_PER_SEC: f32 = 1800.0;
 
@@ -48,6 +49,7 @@ const BENCH_SWEEP_SPEED_DIP_PER_SEC: f32 = 1800.0;
 pub enum TileGridEvent {
     None,
     Clicked(usize),
+    LongPressed(usize),
     LoadMore,
 }
 
@@ -86,6 +88,8 @@ pub struct HorizontalTileGrid {
     hovered_idx: Option<usize>,
     pressed_idx: Option<usize>,
     press_pos: Point,
+    press_started: Option<Instant>,
+    long_press_fired: bool,
     drag_moved: bool,
     active_pointer_id: Option<u32>,
     pending_images: VecDeque<ImageKey>,
@@ -109,6 +113,8 @@ impl HorizontalTileGrid {
             hovered_idx: None,
             pressed_idx: None,
             press_pos: Point::default(),
+            press_started: None,
+            long_press_fired: false,
             drag_moved: false,
             active_pointer_id: None,
             pending_images: VecDeque::new(),
@@ -131,6 +137,8 @@ impl HorizontalTileGrid {
         self.loading_more = false;
         self.hovered_idx = None;
         self.pressed_idx = None;
+        self.press_started = None;
+        self.long_press_fired = false;
         self.scroller = InertialScroller::new(0.0);
         if let Some(v) = &mut self.visuals {
             for slot in &mut v.slots {
@@ -160,6 +168,59 @@ impl HorizontalTileGrid {
 
     pub fn items(&self) -> &[VideoTileData] {
         &self.items
+    }
+
+    /// Обновляет название плитки на месте (для DeArrow) и перерисовывает только её прямоугольник,
+    /// если чанк в пуле, без сброса прокрутки.
+    pub fn update_title(
+        &mut self,
+        ctx: &mut PageContext<'_>,
+        idx: usize,
+        new_title: String,
+    ) -> bool {
+        let Some(tile) = self.items.get_mut(idx) else {
+            return false;
+        };
+        if tile.title == new_title {
+            return false;
+        }
+        tile.title = new_title;
+        self.repaint_single_tile(ctx, idx);
+        true
+    }
+
+    /// Диапазон индексов плиток, видимых сейчас в области сетки (для точечных запросов DeArrow).
+    pub fn visible_index_range(&self) -> std::ops::Range<usize> {
+        if self.items.is_empty() || self.bounds.width <= 0.0 || self.rows == 0 {
+            return 0..0;
+        }
+        let scroll_x = self.scroller.offset_x();
+        let vis_left = (scroll_x - self.left_padding).max(0.0);
+        let vis_right = (scroll_x + self.bounds.width - self.left_padding).max(0.0);
+        let first_col = (vis_left / COL_PITCH_X).floor() as usize;
+        let last_col = (vis_right / COL_PITCH_X).floor() as usize;
+        let start = first_col.saturating_mul(self.rows).min(self.items.len());
+        let end = (last_col + 1)
+            .saturating_mul(self.rows)
+            .min(self.items.len());
+        start..end
+    }
+
+    pub fn hovered_index(&self) -> Option<usize> {
+        self.hovered_idx
+    }
+
+    /// Прямоугольник плитки `idx` в координатах страницы (DIP).
+    pub fn tile_rect(&self, idx: usize) -> Option<Rect> {
+        if idx >= self.items.len() || self.rows == 0 || self.bounds.is_empty() {
+            return None;
+        }
+        let col = idx / self.rows;
+        let row = idx % self.rows;
+        let x =
+            self.bounds.x + self.left_padding + col as f32 * COL_PITCH_X - self.scroller.offset_x();
+        let y = self.bounds.y + row as f32 * ROW_PITCH_Y;
+        Some(Rect::new(x, y, TILE_WIDTH, TILE_HEIGHT))
     }
 
     pub fn len(&self) -> usize {
@@ -239,6 +300,8 @@ impl HorizontalTileGrid {
         }
         self.active_pointer_id = None;
         self.pressed_idx = None;
+        self.press_started = None;
+        self.long_press_fired = false;
         self.hovered_idx = None;
     }
 
@@ -249,6 +312,8 @@ impl HorizontalTileGrid {
         }
         self.active_pointer_id = None;
         self.pressed_idx = None;
+        self.press_started = None;
+        self.long_press_fired = false;
         self.hovered_idx = None;
     }
 
@@ -300,15 +365,41 @@ impl HorizontalTileGrid {
         let uploaded = self.drain_pending_images(ctx, MAX_UPLOADS_PER_FRAME);
         self.sync_visuals(ctx);
 
+        let mut long_pressed = None;
+        let holding_press =
+            if let (Some(idx), Some(started)) = (self.pressed_idx, self.press_started) {
+                if !self.drag_moved && !self.long_press_fired {
+                    if started.elapsed().as_millis() >= LONG_PRESS_MS {
+                        self.long_press_fired = true;
+                        self.press_started = None;
+                        self.pressed_idx = None;
+                        self.repaint_single_tile(ctx, idx);
+                        long_pressed = Some(idx);
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
         let load_more = self.check_load_more();
-        let ev = if load_more {
+        let ev = if let Some(idx) = long_pressed {
+            TileGridEvent::LongPressed(idx)
+        } else if load_more {
             TileGridEvent::LoadMore
         } else {
             TileGridEvent::None
         };
 
-        let still_animating =
-            moving || self.auto_sweep || !self.pending_images.is_empty() || uploaded > 0;
+        let still_animating = moving
+            || self.auto_sweep
+            || !self.pending_images.is_empty()
+            || uploaded > 0
+            || holding_press;
         (still_animating, ev)
     }
 
@@ -348,9 +439,11 @@ impl HorizontalTileGrid {
                 self.active_pointer_id = Some(*pointer_id);
                 self.press_pos = *pos;
                 self.drag_moved = false;
+                self.long_press_fired = false;
                 let prev_pressed = self.pressed_idx;
                 let hit = self.hit_test(*pos);
                 self.pressed_idx = hit;
+                self.press_started = hit.map(|_| Instant::now());
                 self.scroller.on_drag_start(pos.x, Instant::now());
                 if prev_pressed != hit {
                     if let Some(i) = prev_pressed {
@@ -369,6 +462,7 @@ impl HorizontalTileGrid {
                 if self.active_pointer_id == Some(*pointer_id) {
                     if !self.drag_moved && pos.distance_to(self.press_pos) > DRAG_THRESHOLD_DIP {
                         self.drag_moved = true;
+                        self.press_started = None;
                         if let Some(prev) = self.pressed_idx.take() {
                             self.repaint_single_tile(ctx, prev);
                         }
@@ -405,12 +499,15 @@ impl HorizontalTileGrid {
                 ..
             } if self.active_pointer_id == Some(*pointer_id) => {
                 self.active_pointer_id = None;
+                self.press_started = None;
+                let suppressed = self.long_press_fired;
+                self.long_press_fired = false;
                 self.scroller.on_drag_end(Instant::now());
                 let old_pressed = self.pressed_idx.take();
                 if let Some(i) = old_pressed {
                     self.repaint_single_tile(ctx, i);
                 }
-                let clicked = if !self.drag_moved {
+                let clicked = if !self.drag_moved && !suppressed {
                     let hit = self.hit_test(*pos);
                     if hit.is_some() && hit == old_pressed {
                         hit
@@ -432,6 +529,8 @@ impl HorizontalTileGrid {
                 if self.active_pointer_id == Some(*pointer_id) =>
             {
                 self.active_pointer_id = None;
+                self.press_started = None;
+                self.long_press_fired = false;
                 if let Some(i) = self.pressed_idx.take() {
                     self.repaint_single_tile(ctx, i);
                 }
