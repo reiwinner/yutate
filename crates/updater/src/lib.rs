@@ -229,12 +229,14 @@ impl EngineLayout {
             http,
             &format!("{DOWNLOAD_BASE}/{latest}/{ASSET}"),
             MAX_ZIP_BYTES,
+            Duration::from_secs(15 * 60),
         )
         .await?;
         let sums = get_capped(
             http,
             &format!("{DOWNLOAD_BASE}/{latest}/SHA2-256SUMS"),
             64 * 1024,
+            Duration::from_secs(30),
         )
         .await?;
         let expected = expected_sha256(&String::from_utf8_lossy(&sums), ASSET)
@@ -334,9 +336,17 @@ impl EngineLayout {
     }
 }
 
-async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, String> {
+/// Общий клиент оболочки ограничен 20 с на запрос, а архив yt-dlp (~25 МБ) по слабому Wi‑Fi
+/// качается дольше — время задаём на каждый запрос отдельно.
+async fn get_capped(
+    http: &reqwest::Client,
+    url: &str,
+    cap: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let mut resp = http
         .get(url)
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| format!("{url}: {e}"))?;
@@ -354,7 +364,7 @@ async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec
 }
 
 async fn latest_nightly_tag(http: &reqwest::Client) -> Result<String, String> {
-    let body = get_capped(http, RELEASES_API, 1024 * 1024).await?;
+    let body = get_capped(http, RELEASES_API, 1024 * 1024, Duration::from_secs(30)).await?;
     let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     v.get("tag_name")
         .and_then(|t| t.as_str())
