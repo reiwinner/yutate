@@ -424,8 +424,8 @@ mod tests {
             .into_iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert!(a.contains(&"youtube:player_client=visionos;skip=hls".to_string()));
-        assert!(a.contains(&"quickjs:C:/app/tools/qjs.exe".to_string()));
+        assert!(a.iter().any(|x| x == "youtube:player_client=visionos;skip=hls"));
+        assert!(a.iter().any(|x| x == "quickjs:C:/app/tools/qjs.exe"));
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(
             a.last().unwrap(),
@@ -442,7 +442,7 @@ mod tests {
             .into_iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert!(a.contains(&"youtube:skip=hls".to_string()));
+        assert!(a.iter().any(|x| x == "youtube:skip=hls"));
         let i = a.iter().position(|x| x == "--cookies").unwrap();
         assert_eq!(a[i + 1], "/x/cookies.txt");
     }
