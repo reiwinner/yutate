@@ -68,7 +68,8 @@ Handoff: (заполняет исполнитель)
 - `cargo xtask deps-check [--release]` — проверка таблиц импорта (обычной и delay-load) `yutate.exe` по белому списку `xtask/allowed-dlls.txt`.
 - `cargo xtask vm-run [--release] [--probe-net] [--no-max-feature-level] [--warp] [--no-restore] [--gui]` — восстановить снимок «чистая Industry x86» в ВМ «test-myt» (данные входа из `vm.local.toml`), скопировать `yutate.exe`, запустить и сохранить скриншот и лог в `target/vm-run/`. По умолчанию запуск идёт с `--max-feature-level=9_3` (как SGX545 на планшете); `--probe-net` — без окна и без входа на рабочий стол.
 - `cargo xtask bench` — сценарий замеров (старт, память, прокрутка, видео) → `target/bench/*.json` (появится в следующих задачах).
-- Флаги запуска `yutate.exe`: `--warp`, `--max-feature-level=9_3`, `--log-file <путь>`, `--exit-after-ms <мс>`, `--probe-net` (позже также `--perf-overlay`, `--log-level=debug`).
+- `cargo xtask ytdlp-probe` — прогон yt-dlp + qjs по `tests/videos.toml` (задача 0.3).
+- Флаги запуска `yutate.exe` (прототипы Фазы 0): `--warp`, `--max-feature-level=9_3`, `--log-file <путь>`, `--exit-after-ms <мс>`, `--probe-net`, `--probe-codecs`, `--probe-innertube`, `--play-url <url>` / `--play-url-file <файл>`, `--play-dash-json <файл>`, `--seek-after-ms <мс>:<с>`, `--hello`, `--bench-scroll`; без флагов открывается хаб (позже также `--perf-overlay`, `--log-level=debug`).
 
 ## Где что лежит
 - PLAN.md — цели, ограничения, решения, архитектура, фазы, риски.

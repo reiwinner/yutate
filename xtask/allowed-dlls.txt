@@ -16,3 +16,6 @@ dcomp.dll
 ws2_32.dll
 bcrypt.dll
 advapi32.dll
+
+# Добавлено при слиянии 0.4 (Media Foundation), утверждено оркестратором 2026-12-16:
+mfplat.dll
