@@ -291,7 +291,13 @@ pub fn video_tile(v: &VideoCard, live_badge: &str) -> VideoTileData {
         meta_line: meta_line(v, live_badge),
         duration: v.duration_text.clone(),
         thumbnail_url: v.thumbnail_url(),
+        progress: None,
     }
+}
+
+/// Запись локальной истории → плитка с полоской прогресса (`entry.progress()`).
+pub fn history_tile(entry: &yt_core::history::HistoryEntry, live_badge: &str) -> VideoTileData {
+    video_tile(&entry.to_card(), live_badge).with_progress(entry.progress())
 }
 
 /// Только видео из ленты (плейлисты и каналы в Фазе 1 показываем отдельными строками или пропускаем).
@@ -335,6 +341,24 @@ mod tests {
         let t = video_tile(&card(false), "LIVE");
         assert!(t.thumbnail_url.ends_with("/vi/dQw4w9WgXcQ/mqdefault.jpg"));
         assert_eq!(t.duration, "3:33");
+        assert_eq!(t.progress, None);
+    }
+
+    #[test]
+    fn history_tile_carries_progress_bar_fraction() {
+        let entry = yt_core::history::HistoryEntry {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Rick".into(),
+            channel_id: "UC1".into(),
+            channel_name: "Channel".into(),
+            duration_text: "3:33".into(),
+            watched_at: 100,
+            position_secs: 60.0,
+            duration_secs: 200.0,
+        };
+        let t = history_tile(&entry, "LIVE");
+        assert!((t.progress.unwrap() - 0.3).abs() < 1e-5);
+        assert!(t.thumbnail_url.ends_with("/vi/dQw4w9WgXcQ/mqdefault.jpg"));
     }
 
     #[test]

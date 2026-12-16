@@ -205,6 +205,43 @@ impl HorizontalTileGrid {
             .unwrap_or(0)
     }
 
+    pub fn set_loading_more(&mut self, loading: bool) {
+        self.loading_more = loading;
+    }
+
+    pub fn set_has_more(&mut self, has_more: bool) {
+        self.has_more = has_more;
+        if !has_more {
+            self.loading_more = false;
+        }
+    }
+
+    pub fn add_scroll_velocity(&mut self, velocity: f32) {
+        self.scroller.add_velocity(velocity);
+    }
+
+    pub fn max_scroll_offset(&self) -> f32 {
+        self.scroller.max_offset_x()
+    }
+
+    /// Скрывает визуалы сетки без ухода со страницы (например, при переключении вкладки или новом поиске).
+    pub fn hide(&mut self, ctx: &mut PageContext<'_>) {
+        if let Some(tree) = &mut self.visuals {
+            if tree.mounted {
+                let gfx = ctx.graphics_mut();
+                // SAFETY: `viewport_visual` был добавлен в `page_content_visual` в `sync_visuals`.
+                unsafe {
+                    let _ = gfx.page_content_visual.RemoveVisual(&tree.viewport_visual);
+                }
+                tree.mounted = false;
+                gfx.dcomp_dirty = true;
+            }
+        }
+        self.active_pointer_id = None;
+        self.pressed_idx = None;
+        self.hovered_idx = None;
+    }
+
     /// Помечает визуалы как отсоединённые при уходе со страницы (`Page::on_leave`).
     pub fn detach(&mut self) {
         if let Some(v) = &mut self.visuals {
@@ -451,7 +488,8 @@ impl HorizontalTileGrid {
             return false;
         }
         let max_off = self.scroller.max_offset_x();
-        if max_off > 0.0 && self.scroller.offset_x() >= max_off - self.bounds.width * 1.2 {
+        let off = self.scroller.offset_x();
+        if max_off > 0.0 && off > 40.0 && off >= max_off - self.bounds.width * 0.9 {
             self.loading_more = true;
             return true;
         }
@@ -580,6 +618,13 @@ impl HorizontalTileGrid {
             M32: 0.0,
         };
 
+        let has_scroll = self.scroller.max_offset_x() > 1.0;
+        let bar_y_px = if has_scroll {
+            track_y_px.round()
+        } else {
+            -100_000.0
+        };
+
         // SAFETY: обновляем только трансформации и смещения DirectComposition (0.06–0.3 мс/кадр).
         unsafe {
             let _ = tree.viewport_visual.SetOffsetX2(vp_x);
@@ -591,15 +636,22 @@ impl HorizontalTileGrid {
             let _ = tree
                 .track_visual
                 .SetOffsetX2((track_left_dip * dpi_scale).round());
-            let _ = tree.track_visual.SetOffsetY2(track_y_px.round());
+            let _ = tree.track_visual.SetOffsetY2(bar_y_px);
             let _ = tree.track_visual.SetTransform2(&track_scale);
             let _ = tree.thumb_visual.SetOffsetX2(thumb_x_px.round());
-            let _ = tree.thumb_visual.SetOffsetY2(track_y_px.round());
+            let _ = tree.thumb_visual.SetOffsetY2(bar_y_px);
             let _ = tree.thumb_visual.SetTransform2(&thumb_scale);
         }
 
         // Вычисляем диапазон чанков, которые должны находиться в пуле (видимые + предзагрузка ±1..2).
         if total_chunks == 0 {
+            for slot in &mut tree.slots {
+                slot.assigned_chunk = None;
+                // SAFETY: убираем неиспользуемый визуал за пределы клипа `viewport_visual`.
+                unsafe {
+                    let _ = slot.visual.SetOffsetY2(-100_000.0);
+                }
+            }
             gfx.dcomp_dirty = true;
             return;
         }
@@ -686,6 +738,17 @@ impl HorizontalTileGrid {
                 self.pressed_idx,
             );
             self.thumbnails_painted += painted_thumbs;
+        }
+
+        // Скрываем слоты, которые не назначены текущему диапазону (например, после нового более короткого поиска).
+        for slot in &mut tree.slots {
+            if slot.assigned_chunk.is_none_or(|c| c >= total_chunks) {
+                slot.assigned_chunk = None;
+                // SAFETY: убираем неиспользуемый визуал за пределы клипа `viewport_visual`.
+                unsafe {
+                    let _ = slot.visual.SetOffsetY2(-100_000.0);
+                }
+            }
         }
 
         gfx.dcomp_dirty = true;

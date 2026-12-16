@@ -66,6 +66,17 @@ impl<T> VerticalList<T> {
         self.recalc_bounds();
     }
 
+    pub fn set_loading_more(&mut self, loading: bool) {
+        self.loading_more = loading;
+    }
+
+    pub fn set_has_more(&mut self, has_more: bool) {
+        self.has_more = has_more;
+        if !has_more {
+            self.loading_more = false;
+        }
+    }
+
     pub fn items(&self) -> &[T] {
         &self.items
     }

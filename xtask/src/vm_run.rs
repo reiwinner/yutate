@@ -438,7 +438,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         extra_flags.push_str(" --shell-selftest");
     }
     let exit_ms = if opts.shell_selftest {
-        16_000
+        42_000
     } else if opts.bench_scroll {
         18_000
     } else {
@@ -480,25 +480,77 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     println!("vm-run: launching yutate.exe interactively in VM (mode={suffix})...");
     guest_cmd(&vbox, &cfg, &schtasks_create, "schtasks launch yutate")?;
 
+    let host_log_path = out_dir.join(format!("yutate-{suffix}.log"));
+    let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
+    let _ = fs::remove_file(&host_log_path);
+
     if opts.shell_selftest {
-        // В режиме самотеста снимаем 2 скриншота:
-        // 1) на ~4.5 с — вторая страница (DemoDetailPage с кнопкой «←», списком и ProgressRing);
-        // 2) на ~11 с — возврат на главную с прокруткой 200 плиток и уведомлением об отчёте.
-        thread::sleep(Duration::from_secs(4));
-        let detail_png = out_dir.join(format!("screenshot-{suffix}-detail.png"));
-        let detail_str = detail_png.to_str().ok_or("non-UTF-8 screenshot path")?;
-        run_vbox(
-            &vbox,
-            &["controlvm", &cfg.name, "screenshotpng", detail_str],
-            "screenshotpng detail",
-        )?;
-        if let Some((w, h)) = read_png_dimensions(&detail_png) {
-            println!(
-                "vm-run: saved screenshot -> {} ({w}x{h})",
-                detail_png.display()
-            );
+        // В режиме живого самотеста 1.B3 опрашиваем лог в ВМ и снимаем экран на каждом этапе.
+        let stages = [
+            "home_empty",
+            "suggest",
+            "search_results",
+            "channel_videos",
+            "channel_playlists",
+            "playlist",
+            "home_history",
+        ];
+        for stage in &stages {
+            let _ = fs::remove_file(out_dir.join(format!("screenshot-{suffix}-{stage}.png")));
         }
-        thread::sleep(Duration::from_secs(7));
+        let mut captured = vec![false; stages.len()];
+        let poll_start = Instant::now();
+        while poll_start.elapsed() < Duration::from_secs(52) {
+            thread::sleep(Duration::from_millis(650));
+            // VirtualBox `guestcontrol copyfrom` не усекает существующий файл на хосте — удаляем перед копированием.
+            let _ = fs::remove_file(&host_log_path);
+            let copied = run_vbox(
+                &vbox,
+                &[
+                    "guestcontrol",
+                    &cfg.name,
+                    "copyfrom",
+                    "--username",
+                    &cfg.user,
+                    "--password",
+                    &cfg.password,
+                    &guest_log,
+                    host_log_str,
+                ],
+                "guestcontrol copyfrom poll",
+            );
+            if copied.is_err() {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&host_log_path) else {
+                continue;
+            };
+            for (idx, stage) in stages.iter().enumerate() {
+                if !captured[idx] && text.contains(&format!("selftest_stage={stage}")) {
+                    captured[idx] = true;
+                    let png = out_dir.join(format!("screenshot-{suffix}-{stage}.png"));
+                    if let Some(png_str) = png.to_str() {
+                        if run_vbox(
+                            &vbox,
+                            &["controlvm", &cfg.name, "screenshotpng", png_str],
+                            "screenshotpng stage",
+                        )
+                        .is_ok()
+                        {
+                            if let Some((w, h)) = read_png_dimensions(&png) {
+                                println!(
+                                    "vm-run: saved stage screenshot -> {} ({w}x{h})",
+                                    png.display()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if text.contains("status=exited_cleanly") {
+                break;
+            }
+        }
     } else {
         // Ждём отрисовки окна (в режиме --bench-scroll — загрузки миниатюр и начала прокрутки) и снимаем скриншот.
         let screenshot_wait_s = if opts.bench_scroll { 11 } else { 5 };
@@ -524,7 +576,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
 
     // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms).
     let tail_wait_s = if opts.shell_selftest {
-        8
+        3
     } else if opts.bench_scroll {
         10
     } else {
@@ -538,8 +590,7 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         "schtasks cleanup",
     );
 
-    let host_log_path = out_dir.join(format!("yutate-{suffix}.log"));
-    let host_log_str = host_log_path.to_str().ok_or("non-UTF-8 log path")?;
+    let _ = fs::remove_file(&host_log_path);
     run_vbox(
         &vbox,
         &[

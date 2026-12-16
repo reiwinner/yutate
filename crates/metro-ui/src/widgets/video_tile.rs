@@ -18,7 +18,7 @@ pub const TILE_TEXT_HEIGHT: f32 = 66.0;
 pub const TILE_HEIGHT: f32 = TILE_THUMB_HEIGHT + TILE_TEXT_HEIGHT;
 
 /// Данные одной карточки видео для `HorizontalTileGrid` и `VerticalList`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VideoTileData {
     pub id: String,
     pub title: String,
@@ -26,6 +26,8 @@ pub struct VideoTileData {
     pub meta_line: String,
     pub duration: String,
     pub thumbnail_url: String,
+    /// Доля просмотренного `0.0..=1.0` для полоски прогресса на миниатюре (история, 1.B3).
+    pub progress: Option<f32>,
 }
 
 impl VideoTileData {
@@ -46,7 +48,18 @@ impl VideoTileData {
             meta_line: meta_line.into(),
             duration: duration.into(),
             thumbnail_url,
+            progress: None,
         }
+    }
+
+    /// Устанавливает долю просмотренного (`> 0.0`) для отображения полоски прогресса.
+    pub fn with_progress(mut self, progress: f32) -> Self {
+        self.progress = if progress > 0.005 {
+            Some(progress.clamp(0.0, 1.0))
+        } else {
+            None
+        };
+        self
     }
 
     pub fn image_key(&self, width: u32, height: u32) -> ImageKey {
@@ -130,14 +143,43 @@ pub(crate) unsafe fn draw_tile_retained(
         ctx.FillRectangle(&thumb_rect, brush);
     }
 
+    // Полоска прогресса просмотра вдоль нижнего края миниатюры (история, 1.B3).
+    let has_progress = tile.progress.is_some_and(|p| p > 0.0);
+    if let Some(p) = tile.progress.filter(|&p| p > 0.0) {
+        let bar_h = 4.0;
+        let bar_top = thumb_rect.bottom - bar_h;
+        brush.SetColor(&crate::types::Color::from_rgba_u8(0, 0, 0, 160).to_d2d());
+        ctx.FillRectangle(
+            &D2D_RECT_F {
+                left: thumb_rect.left,
+                top: bar_top,
+                right: thumb_rect.right,
+                bottom: thumb_rect.bottom,
+            },
+            brush,
+        );
+        let fill_w = (thumb_rect.right - thumb_rect.left) * p.clamp(0.0, 1.0);
+        brush.SetColor(&theme.accent.to_d2d());
+        ctx.FillRectangle(
+            &D2D_RECT_F {
+                left: thumb_rect.left,
+                top: bar_top,
+                right: thumb_rect.left + fill_w.max(3.0),
+                bottom: thumb_rect.bottom,
+            },
+            brush,
+        );
+    }
+
     // Бейдж длительности в правом нижнем углу миниатюры.
     if !tile.duration.is_empty() {
         let badge_w = (tile.duration.len() as f32 * 6.5 + 10.0).clamp(32.0, 68.0);
+        let badge_lift = if has_progress { 5.0 } else { 0.0 };
         let badge_rect = D2D_RECT_F {
             left: thumb_rect.right - badge_w - 6.0,
-            top: thumb_rect.bottom - 22.0,
+            top: thumb_rect.bottom - 22.0 - badge_lift,
             right: thumb_rect.right - 6.0,
-            bottom: thumb_rect.bottom - 5.0,
+            bottom: thumb_rect.bottom - 5.0 - badge_lift,
         };
         brush.SetColor(&theme.badge_bg.to_d2d());
         ctx.FillRectangle(&badge_rect, brush);
@@ -262,11 +304,33 @@ pub fn draw_compact_video_row(
         ctx.fill_rect(thumb_rect, theme.placeholder);
     }
 
+    let has_progress = tile.progress.is_some_and(|p| p > 0.0);
+    if let Some(p) = tile.progress.filter(|&p| p > 0.0) {
+        let bar_h = 3.5;
+        let bar_rect = Rect::new(
+            thumb_rect.x,
+            thumb_rect.bottom() - bar_h,
+            thumb_rect.width,
+            bar_h,
+        );
+        ctx.fill_rect(bar_rect, crate::types::Color::from_rgba_u8(0, 0, 0, 160));
+        ctx.fill_rect(
+            Rect::new(
+                bar_rect.x,
+                bar_rect.y,
+                (bar_rect.width * p.clamp(0.0, 1.0)).max(3.0),
+                bar_rect.height,
+            ),
+            theme.accent,
+        );
+    }
+
     if !tile.duration.is_empty() {
         let bw = (tile.duration.len() as f32 * 6.0 + 10.0).clamp(30.0, 62.0);
+        let lift = if has_progress { 4.5 } else { 0.0 };
         let br = Rect::new(
             thumb_rect.right() - bw - 4.0,
-            thumb_rect.bottom() - 19.0,
+            thumb_rect.bottom() - 19.0 - lift,
             bw,
             15.0,
         );
