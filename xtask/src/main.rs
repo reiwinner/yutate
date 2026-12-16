@@ -1,4 +1,5 @@
 mod deps_check;
+mod package;
 mod vm_run;
 mod ytdlp_probe;
 
@@ -135,6 +136,10 @@ Commands:
   build [--release]         Build yutate.exe for {TARGET_TRIPLE} (+crt-static)
   run [--release] [-- args] Build and run yutate.exe on the host
   deps-check [--release]    Verify PE import table against xtask/allowed-dlls.txt
+  package [options]         Stage dist\\Yutate\\ and build release zip + SHA256SUMS.txt locally
+      --tools=<dir>         Directory with qjs.exe and yt-dlp\\ (default: target\\vm-tools)
+      --out=<dir>           Output directory (default: dist)
+      --skip-build          Use existing release yutate.exe without rebuilding
   vm-run [options]          Build, copy and run yutate.exe in VirtualBox VM (vm.local.toml)
       --release             Use release build
       --warp                Pass --warp to yutate.exe
@@ -168,6 +173,36 @@ Commands:
       --skip-startup        Skip --version startup benchmark
 "
     );
+}
+
+fn parse_package_args(root: &Path, args: &[String]) -> Result<package::PackageOptions, String> {
+    let mut opts = package::PackageOptions::with_defaults(root);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--skip-build" => opts.skip_build = true,
+            "--tools" => {
+                if let Some(p) = it.next() {
+                    opts.tools_dir = PathBuf::from(p);
+                }
+            }
+            "--out" => {
+                if let Some(p) = it.next() {
+                    opts.out_dir = PathBuf::from(p);
+                }
+            }
+            other => {
+                if let Some(p) = other.strip_prefix("--tools=") {
+                    opts.tools_dir = PathBuf::from(p);
+                } else if let Some(p) = other.strip_prefix("--out=") {
+                    opts.out_dir = PathBuf::from(p);
+                } else {
+                    return Err(format!("unknown package option '{other}'"));
+                }
+            }
+        }
+    }
+    Ok(opts)
 }
 
 fn parse_ytdlp_probe_args(
@@ -268,6 +303,15 @@ fn main() -> ExitCode {
             let release = args[1..].iter().any(|a| a == "--release");
             cmd_deps_check(&root, release)
         }
+        "package" => parse_package_args(&root, &args[1..]).and_then(|opts| {
+            let exe = if opts.skip_build {
+                target_exe_path(&root, true)
+            } else {
+                cmd_build(&root, true)?
+            };
+            cmd_deps_check(&root, true)?;
+            package::run_package(&root, &exe, &opts)
+        }),
         "vm-run" => {
             let mut opts = vm_run::VmRunOptions::default();
             let mut it = args[1..].iter();

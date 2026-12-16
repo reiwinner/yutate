@@ -51,9 +51,11 @@ jobs:
           $pkg = "dist/Yutate"
           New-Item -ItemType Directory -Force -Path "$pkg/tools/yt-dlp" | Out-Null
           Copy-Item target/i686-win7-windows-msvc/release/yutate.exe $pkg/
-          Copy-Item LICENSE "$pkg/LICENSE.txt"
-          # README для пользователя — UTF-8 с BOM, чтобы Блокнот Windows 8.1 показал кириллицу.
-          $text = Get-Content docs/release/README-ru.txt -Raw -Encoding utf8
+          # CRLF для Блокнота Windows 8.1 (он не переносит строки при одном LF).
+          $lic = (Get-Content LICENSE -Raw -Encoding utf8) -replace "\r?\n", "`r`n"
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path $pkg) "LICENSE.txt"), $lic, (New-Object System.Text.UTF8Encoding($false)))
+          # README для пользователя — UTF-8 с BOM и CRLF, чтобы Блокнот Windows 8.1 показал кириллицу и переносы строк.
+          $text = (Get-Content docs/release/README-ru.txt -Raw -Encoding utf8) -replace "\r?\n", "`r`n"
           [IO.File]::WriteAllText((Join-Path (Resolve-Path $pkg) "README.txt"), $text, (New-Object System.Text.UTF8Encoding($true)))
 
       - name: QuickJS-ng x86 (official MinGW build, D-025)

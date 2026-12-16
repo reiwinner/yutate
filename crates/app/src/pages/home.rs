@@ -18,7 +18,7 @@ use metro_ui::{
 use yt_core::VideoCard;
 
 use crate::account;
-use crate::pages::search_bar::{SearchBar, SearchBarAction};
+use crate::pages::search_bar::{extract_youtube_video_id, SearchBar, SearchBarAction};
 use crate::pages::{
     page_left_margin, LiveSelftest, LoginPage, SearchPage, SelftestStep, SubscriptionsPage,
     VideoPage,
@@ -326,6 +326,19 @@ impl HomePage {
 
     fn open_search(&self, ctx: &mut PageContext<'_>, query: String) {
         let s = ctx.strings();
+        if let Some(video_id) = extract_youtube_video_id(&query) {
+            let card = VideoCard {
+                id: video_id,
+                title: String::new(),
+                channel: yt_core::ChannelRef::default(),
+                duration_text: String::new(),
+                views_text: String::new(),
+                published_text: String::new(),
+                is_live: false,
+            };
+            ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+            return;
+        }
         ctx.navigate(Box::new(SearchPage::new(s, query, self.selftest.clone())));
     }
 
