@@ -175,8 +175,18 @@ mod tests {
     fn writes_valid_minidump_via_dynamic_dbghelp() {
         let tmp =
             std::env::temp_dir().join(format!("yutate-test-crash-{}.dmp", std::process::id()));
-        let _ = fs::remove_file(&tmp);
-        write_minidump_to_path(&tmp, std::ptr::null()).expect("MiniDumpWriteDump");
+        // Дамп собственного процесса, пока рядом идут другие тесты, иногда возвращает FALSE
+        // (dbghelp не потокобезопасен, MSDN советует писать дамп из другого процесса) — до 3 попыток.
+        let mut last = Err(String::new());
+        for _ in 0..3 {
+            let _ = fs::remove_file(&tmp);
+            last = write_minidump_to_path(&tmp, std::ptr::null());
+            if last.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        last.expect("MiniDumpWriteDump");
         let bytes = fs::read(&tmp).expect("read dump");
         assert!(bytes.len() > 32);
         assert_eq!(&bytes[0..4], b"MDMP", "minidump must start with MDMP magic");
