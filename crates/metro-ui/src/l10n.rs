@@ -129,6 +129,22 @@ pub struct Strings {
     pub video_related_heading: &'static str,
     pub video_description_heading: &'static str,
     pub engine_updated_prefix: &'static str,
+
+    // Страница видео и HUD плеера (Фаза 1, 1.A3)
+    pub video_preparing: &'static str,
+    pub video_update_engine_button: &'static str,
+    pub video_updating_engine: &'static str,
+    pub video_engine_up_to_date: &'static str,
+    pub video_engine_update_failed: &'static str,
+    pub video_quality_heading: &'static str,
+    pub video_quality_auto: &'static str,
+    pub video_description_more: &'static str,
+    pub video_description_less: &'static str,
+    pub video_replay_button: &'static str,
+    pub video_related_loading: &'static str,
+    pub video_related_empty: &'static str,
+    pub video_seek_seconds_suffix: &'static str,
+    pub video_resumed_notice: &'static str,
 }
 
 pub const RU: Strings = Strings {
@@ -250,6 +266,21 @@ pub const RU: Strings = Strings {
     video_related_heading: "Далее",
     video_description_heading: "Описание",
     engine_updated_prefix: "Видеодвижок обновлён:",
+
+    video_preparing: "Готовлю видео…",
+    video_update_engine_button: "Обновить видеодвижок",
+    video_updating_engine: "Обновляю видеодвижок…",
+    video_engine_up_to_date: "Установлена последняя версия видеодвижка",
+    video_engine_update_failed: "Не удалось обновить видеодвижок. Попробуйте позже.",
+    video_quality_heading: "Качество",
+    video_quality_auto: "Авто",
+    video_description_more: "Показать описание",
+    video_description_less: "Свернуть описание",
+    video_replay_button: "Посмотреть снова",
+    video_related_loading: "Загружаю похожие…",
+    video_related_empty: "Похожих видео пока нет",
+    video_seek_seconds_suffix: "с",
+    video_resumed_notice: "Продолжаю с",
 };
 
 pub const EN: Strings = Strings {
@@ -371,6 +402,21 @@ pub const EN: Strings = Strings {
     video_related_heading: "Up next",
     video_description_heading: "Description",
     engine_updated_prefix: "Video engine updated:",
+
+    video_preparing: "Preparing video…",
+    video_update_engine_button: "Update video engine",
+    video_updating_engine: "Updating video engine…",
+    video_engine_up_to_date: "Video engine is already up to date",
+    video_engine_update_failed: "Could not update the video engine. Please try again later.",
+    video_quality_heading: "Quality",
+    video_quality_auto: "Auto",
+    video_description_more: "Show description",
+    video_description_less: "Hide description",
+    video_replay_button: "Watch again",
+    video_related_loading: "Loading up next…",
+    video_related_empty: "No related videos yet",
+    video_seek_seconds_suffix: "s",
+    video_resumed_notice: "Resuming at",
 };
 
 pub const UK: Strings = Strings {
@@ -492,6 +538,21 @@ pub const UK: Strings = Strings {
     video_related_heading: "Далі",
     video_description_heading: "Опис",
     engine_updated_prefix: "Відеодвижок оновлено:",
+
+    video_preparing: "Готую відео…",
+    video_update_engine_button: "Оновити відеодвижок",
+    video_updating_engine: "Оновлюю відеодвижок…",
+    video_engine_up_to_date: "Встановлено останню версію відеодвижка",
+    video_engine_update_failed: "Не вдалося оновити відеодвижок. Спробуйте пізніше.",
+    video_quality_heading: "Якість",
+    video_quality_auto: "Авто",
+    video_description_more: "Показати опис",
+    video_description_less: "Згорнути опис",
+    video_replay_button: "Дивитися знову",
+    video_related_loading: "Завантажую схожі…",
+    video_related_empty: "Схожих відео поки немає",
+    video_seek_seconds_suffix: "с",
+    video_resumed_notice: "Продовжую з",
 };
 
 impl Strings {

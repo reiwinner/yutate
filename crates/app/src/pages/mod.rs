@@ -1,9 +1,10 @@
-//! Страницы приложения Yutate (задача 1.B3):
+//! Страницы приложения Yutate (задачи 1.B3 и 1.A3):
 //! - `HomePage`: крупный поиск с подсказками + секция «Недавно просмотренные» (или «Найдите что-нибудь»);
 //! - `SearchPage`: поиск с подсказками, результатами (сетка плиток с подгрузкой) и карточками каналов;
 //! - `ChannelPage`: шапка канала (аватар, название, подписчики) и вкладки «Видео» / «Плейлисты»;
 //! - `PlaylistPage`: шапка плейлиста и вертикальный список видео с подгрузкой;
-//! - `VideoStubPage`: временная страница-заглушка до готовности 1.A3 (запись истории + переход на канал + «Далее»).
+//! - `VideoPage`: полноценная страница видео с `media::Player` (`VideoSurfaceHost`), HUD (`hud_logic`),
+//!   кнопкой качества с кодеком, полным экраном, историей, раскрываемым описанием и колонкой «Далее».
 //!
 //! Без `unsafe`; все данные только через `crate::services`, ленты через `yt_core::feed::FeedState`,
 //! подсказки через `yt_core::feed::Debouncer`, тексты ошибок через `ctx.strings().error_text(..)`.
@@ -13,15 +14,17 @@ pub mod home;
 pub mod playlist;
 pub mod search;
 pub mod search_bar;
-pub mod video_stub;
+pub mod video;
 
 use std::sync::{Arc, Mutex};
+
+use yt_core::VideoCard;
 
 pub use channel::ChannelPage;
 pub use home::HomePage;
 pub use playlist::PlaylistPage;
 pub use search::SearchPage;
-pub use video_stub::VideoStubPage;
+pub use video::VideoPage;
 
 /// Левое поле страницы по гайдлайнам Windows 8.1 Modern UI (`docs/DESIGN.md`: 120 DIP при ≥ 1000 DIP).
 pub(crate) fn page_left_margin(width: f32) -> f32 {
@@ -32,10 +35,20 @@ pub(crate) fn page_left_margin(width: f32) -> f32 {
     }
 }
 
-/// Этапы живого сквозного самотеста (`--shell-selftest`):
-/// «главная → подсказки → поиск → результаты → подгрузка → видео(история) → канал (видео + плейлисты) → плейлист → назад → назад → главная с историей».
+/// Режим живого сквозного автотеста оболочки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelftestMode {
+    /// 1.B3: главная → подсказки → поиск → подгрузка → видео → канал → плейлист → назад → главная.
+    ShellNav,
+    /// 1.A3: поиск → видео 1 → перемотка → качество → полный экран → назад → видео 2 → главная (история)
+    /// → повторный вход из истории (продолжение) → N переходов видео ↔ результаты (контроль памяти ≤ 10 МиБ).
+    VideoFlow { leak_cycles: u32 },
+}
+
+/// Этапы живого сквозного самотеста (`--shell-selftest` и `--video-selftest`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelftestStep {
+    // 1.B3 (`--shell-selftest`)
     HomeEmpty,
     HomeSuggest,
     SearchFirst,
@@ -48,22 +61,70 @@ pub enum SelftestStep {
     BackToVideo,
     BackToSearch,
     BackToHomeHistory,
+
+    // 1.A3 (`--video-selftest`)
+    VideoSearchSubmit,
+    VideoSearchLoaded,
+    Video1Play,
+    Video1Seek,
+    Video1QualityMenu,
+    Video1QualitySwitch,
+    Video1Fullscreen,
+    Video1ExitFullscreen,
+    VideoBackToSearchForSecond,
+    Video2Play,
+    VideoBackToSearchForHome,
+    VideoHomeHistory,
+    VideoResumeCheck,
+    VideoLeakEnterSearch,
+    VideoLeakOnSearch,
+    VideoLeakInVideo,
+
     Done,
 }
 
 #[derive(Debug)]
 struct SelftestInner {
+    mode: SelftestMode,
     step: SelftestStep,
     ticks_in_step: u32,
+
+    // Метрики 1.B3
     initial_search_count: usize,
     suggestions_count: usize,
     load_more_total: usize,
     channel_videos_count: usize,
     channel_playlists_count: usize,
     playlist_items_count: usize,
+
+    // Метрики и состояние 1.A3
+    video1: Option<VideoCard>,
+    video2: Option<VideoCard>,
+    video1_height: u32,
+    video1_ws_mib: f64,
+    video1_seek_pos: f64,
+    video1_quality_switched: String,
+    video1_switch_drift: f64,
+    video1_fullscreen_ok: bool,
+    video1_saved_pos: f64,
+    video1_saved_dur: f64,
+    video2_played: bool,
+    history_progress_ok: bool,
+    resume_expected_pos: f64,
+    resume_actual_pos: f64,
+    resume_ok: bool,
+    peak_ws_mib: f64,
+
+    // 10 переходов видео ↔ результаты
+    leak_current_cycle: u32,
+    leak_completed_cycles: u32,
+    leak_video_ws: Vec<f64>,
+    leak_video_commit: Vec<f64>,
+    leak_search_ws: Vec<f64>,
+    leak_search_commit: Vec<f64>,
 }
 
-/// Необязательный драйвер живого самотеста 1.B3 (в обычном режиме не создаётся — `Option::None`).
+/// Необязательный драйвер живого самотеста 1.B3 / 1.A3 (в обычном режиме не создаётся — `Option::None`).
 #[derive(Clone)]
 pub struct LiveSelftest {
     inner: Arc<Mutex<SelftestInner>>,
@@ -71,9 +132,22 @@ pub struct LiveSelftest {
 
 impl LiveSelftest {
     pub fn new() -> Self {
+        Self::with_mode(SelftestMode::ShellNav)
+    }
+
+    pub fn new_video_flow(leak_cycles: u32) -> Self {
+        Self::with_mode(SelftestMode::VideoFlow { leak_cycles })
+    }
+
+    fn with_mode(mode: SelftestMode) -> Self {
+        let initial_step = match mode {
+            SelftestMode::ShellNav => SelftestStep::HomeEmpty,
+            SelftestMode::VideoFlow { .. } => SelftestStep::VideoSearchSubmit,
+        };
         Self {
             inner: Arc::new(Mutex::new(SelftestInner {
-                step: SelftestStep::HomeEmpty,
+                mode,
+                step: initial_step,
                 ticks_in_step: 0,
                 initial_search_count: 0,
                 suggestions_count: 0,
@@ -81,8 +155,37 @@ impl LiveSelftest {
                 channel_videos_count: 0,
                 channel_playlists_count: 0,
                 playlist_items_count: 0,
+                video1: None,
+                video2: None,
+                video1_height: 0,
+                video1_ws_mib: 0.0,
+                video1_seek_pos: 0.0,
+                video1_quality_switched: String::new(),
+                video1_switch_drift: 0.0,
+                video1_fullscreen_ok: false,
+                video1_saved_pos: 0.0,
+                video1_saved_dur: 0.0,
+                video2_played: false,
+                history_progress_ok: false,
+                resume_expected_pos: 0.0,
+                resume_actual_pos: 0.0,
+                resume_ok: false,
+                peak_ws_mib: 0.0,
+                leak_current_cycle: 0,
+                leak_completed_cycles: 0,
+                leak_video_ws: Vec::new(),
+                leak_video_commit: Vec::new(),
+                leak_search_ws: Vec::new(),
+                leak_search_commit: Vec::new(),
             })),
         }
+    }
+
+    pub fn mode(&self) -> SelftestMode {
+        self.inner
+            .lock()
+            .map(|g| g.mode)
+            .unwrap_or(SelftestMode::ShellNav)
     }
 
     pub fn step(&self) -> SelftestStep {
@@ -106,6 +209,8 @@ impl LiveSelftest {
             g.ticks_in_step = 0;
         }
     }
+
+    // --- Методы 1.B3 ---
 
     pub fn record_suggestions(&self, count: usize) {
         if let Ok(mut g) = self.inner.lock() {
@@ -176,6 +281,250 @@ impl LiveSelftest {
             history_count
         ));
         if passed {
+            platform::logging::info("selftest_status=PASS");
+        } else {
+            platform::logging::warn("selftest_status=PARTIAL");
+        }
+    }
+
+    // --- Методы 1.A3 (`--video-selftest`) ---
+
+    pub fn set_video_pair(&self, v1: VideoCard, v2: VideoCard) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video1 = Some(v1);
+            g.video2 = Some(v2);
+        }
+    }
+
+    pub fn video1_card(&self) -> Option<VideoCard> {
+        self.inner.lock().ok().and_then(|g| g.video1.clone())
+    }
+
+    pub fn video2_card(&self) -> Option<VideoCard> {
+        self.inner.lock().ok().and_then(|g| g.video2.clone())
+    }
+
+    pub fn record_video1_play(&self, height: u32, ws_mib: f64, peak_mib: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video1_height = height;
+            g.video1_ws_mib = ws_mib;
+            if peak_mib > g.peak_ws_mib {
+                g.peak_ws_mib = peak_mib;
+            }
+        }
+    }
+
+    pub fn record_video1_seek(&self, pos: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video1_seek_pos = pos;
+        }
+    }
+
+    pub fn record_video1_quality_switched(&self, label: String, drift: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video1_quality_switched = label;
+            g.video1_switch_drift = drift;
+        }
+    }
+
+    pub fn record_video1_fullscreen(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video1_fullscreen_ok = ok;
+        }
+    }
+
+    pub fn record_video1_saved_pos(&self, _id: String, pos: f64, dur: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video1_saved_pos = pos;
+            g.video1_saved_dur = dur;
+        }
+    }
+
+    pub fn video1_expected_resume_pos(&self) -> f64 {
+        self.inner
+            .lock()
+            .map(|g| video::compute_resume_position(g.video1_saved_pos, g.video1_saved_dur))
+            .unwrap_or(0.0)
+    }
+
+    pub fn record_video2_play(&self, ws_mib: f64, peak_mib: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.video2_played = true;
+            if ws_mib > g.peak_ws_mib {
+                g.peak_ws_mib = ws_mib;
+            }
+            if peak_mib > g.peak_ws_mib {
+                g.peak_ws_mib = peak_mib;
+            }
+        }
+    }
+
+    pub fn record_history_progress_ok(&self, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.history_progress_ok = ok;
+        }
+    }
+
+    pub fn record_resume_check(&self, expected: f64, actual: f64, ok: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.resume_expected_pos = expected;
+            g.resume_actual_pos = actual;
+            g.resume_ok = ok;
+        }
+    }
+
+    pub fn leak_target_cycles(&self) -> u32 {
+        match self.mode() {
+            SelftestMode::VideoFlow { leak_cycles } => leak_cycles,
+            SelftestMode::ShellNav => 0,
+        }
+    }
+
+    pub fn leak_current_cycle(&self) -> u32 {
+        self.inner.lock().map(|g| g.leak_current_cycle).unwrap_or(0)
+    }
+
+    pub fn leak_completed_cycles(&self) -> u32 {
+        self.inner
+            .lock()
+            .map(|g| g.leak_completed_cycles)
+            .unwrap_or(0)
+    }
+
+    pub fn begin_next_leak_cycle(&self) -> u32 {
+        let Ok(mut g) = self.inner.lock() else {
+            return 0;
+        };
+        g.leak_current_cycle = g.leak_current_cycle.saturating_add(1);
+        g.leak_current_cycle
+    }
+
+    pub fn record_leak_video_sample(&self, ws_mib: f64, peak_mib: f64, commit_mib: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.leak_video_ws.push(ws_mib);
+            g.leak_video_commit.push(commit_mib);
+            g.leak_completed_cycles = g.leak_completed_cycles.saturating_add(1);
+            if peak_mib > g.peak_ws_mib {
+                g.peak_ws_mib = peak_mib;
+            }
+        }
+    }
+
+    pub fn record_leak_search_sample(&self, ws_mib: f64, commit_mib: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.leak_search_ws.push(ws_mib);
+            g.leak_search_commit.push(commit_mib);
+        }
+    }
+
+    pub fn finish_video_flow(&self) {
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        if g.step == SelftestStep::Done {
+            return;
+        }
+        g.step = SelftestStep::Done;
+
+        let target_cycles = match g.mode {
+            SelftestMode::VideoFlow { leak_cycles } => leak_cycles,
+            SelftestMode::ShellNav => 0,
+        };
+
+        // Считаем рост памяти на одинаковых видео (нечётные vs нечётные, чётные vs чётные) и на экране поиска после `go_back`.
+        let odd_ws: Vec<f64> = g
+            .leak_video_ws
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0)
+            .map(|(_, &v)| v)
+            .collect();
+        let even_ws: Vec<f64> = g
+            .leak_video_ws
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 1)
+            .map(|(_, &v)| v)
+            .collect();
+        let odd_delta = odd_ws
+            .first()
+            .zip(odd_ws.last())
+            .map(|(a, b)| b - a)
+            .unwrap_or(0.0);
+        let even_delta = even_ws
+            .first()
+            .zip(even_ws.last())
+            .map(|(a, b)| b - a)
+            .unwrap_or(0.0);
+        let search_delta = g
+            .leak_search_ws
+            .first()
+            .zip(g.leak_search_ws.last())
+            .map(|(a, b)| b - a)
+            .unwrap_or(0.0);
+        let search_commit_delta = g
+            .leak_search_commit
+            .first()
+            .zip(g.leak_search_commit.last())
+            .map(|(a, b)| b - a)
+            .unwrap_or(0.0);
+
+        let (c_eng, c_src, c_buf, c_ext) = media::mse::live_mse_com_counts();
+        let leak_pass = target_cycles == 0
+            || (g.leak_completed_cycles >= target_cycles
+                && odd_delta <= 10.0
+                && even_delta <= 10.0
+                && search_delta <= 10.0);
+        let mem_250_pass = g.peak_ws_mib > 0.0 && g.peak_ws_mib <= 250.0;
+
+        let resume_required =
+            video::compute_resume_position(g.video1_saved_pos, g.video1_saved_dur) > 1.0;
+        let flow_pass = g.video1_height > 0
+            && g.video1_seek_pos >= 5.0
+            && !g.video1_quality_switched.is_empty()
+            && g.video1_fullscreen_ok
+            && g.video2_played
+            && g.history_progress_ok
+            && (!resume_required || g.resume_ok)
+            && mem_250_pass
+            && leak_pass;
+
+        platform::logging::info(&format!(
+            "video_selftest_summary v1_h={} v1_ws={:.2} seek_pos={:.1} q_switched=\"{}\" q_drift={:.2} fs={} v2={} history_prog={} resume_ok={} ({:.1}->{:.1}) peak_ws={:.2} pass_250mib={}",
+            g.video1_height,
+            g.video1_ws_mib,
+            g.video1_seek_pos,
+            g.video1_quality_switched,
+            g.video1_switch_drift,
+            g.video1_fullscreen_ok,
+            g.video2_played,
+            g.history_progress_ok,
+            g.resume_ok,
+            g.resume_expected_pos,
+            g.resume_actual_pos,
+            g.peak_ws_mib,
+            mem_250_pass
+        ));
+        if target_cycles > 0 {
+            platform::logging::info(&format!(
+                "video_leak_summary cycles={}/{} odd_ws_delta={:+.2} even_ws_delta={:+.2} search_ws_first={:.2} search_ws_last={:.2} search_ws_delta={:+.2} search_commit_delta={:+.2} live_com={}/{}/{}/{} pass_10mib={}",
+                g.leak_completed_cycles,
+                target_cycles,
+                odd_delta,
+                even_delta,
+                g.leak_search_ws.first().copied().unwrap_or(0.0),
+                g.leak_search_ws.last().copied().unwrap_or(0.0),
+                search_delta,
+                search_commit_delta,
+                c_eng,
+                c_src,
+                c_buf,
+                c_ext,
+                leak_pass
+            ));
+        }
+
+        if flow_pass {
             platform::logging::info("selftest_status=PASS");
         } else {
             platform::logging::warn("selftest_status=PARTIAL");

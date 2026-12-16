@@ -141,7 +141,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - **Bundle для оркестратора:** `target\a2.bundle` (`git bundle create target\a2.bundle origin/main..t/1.a2-player`).
 
 ### 1.A3. Страница видео и элементы управления
-Статус: ready (A2 и B3 в main; запускается 16.12)
+Статус: review
 Поток: А. Ветка `t/1.a3-video-page` от main (после слияния B1) + слияние своих A1/A2.
 Зачем: главный экран подарка.
 Сделать:
@@ -153,6 +153,69 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Логика HUD готова у оркестратора: `metro_ui::widgets::hud_logic` — `SeekBar` (зона касания 40 px, перемотка один раз при отпускании), `TapDetector` (одиночный тап = показать/спрятать HUD с задержкой 300 мс, двойной слева/справа = ∓10 с, серия тапов продолжает перемотку, двойной в центре = полный экран), `AutoHide` (3 с, держится на паузе/перетаскивании), `key_command`, `format_position`, `clamp_seek`. Странице остаётся рисовать и вызывать.
 - Данные: `crate::services` — `request(ctx, DataRequest::Video(id))` и `DataRequest::Streams(id)`, ответ в `on_message` через `services::take_reply(&msg, ticket)`; текст ошибки — `ctx.strings().error_text(e.l10n_key)`, при `e.engine_update_suggested` — кнопка «Обновить видеодвижок» → `services::maybe_update_engine(ctx, true)`.
 Приёмка: в ВМ сценарий «результаты поиска → видео → перемотка → качество → полный экран → назад → другое видео» работает; снимки экрана в Handoff; память при 720p ≤ 250 МиБ.
+
+**Handoff (1.A3, поток А, ветка `t/1.a3-video-page`, 2026-12-16):**
+- **Что сделано:**
+  - `crates/app/src/pages/video.rs` (`VideoPage`, 0 `unsafe`, заменила временную `video_stub.rs` во всех точках перехода: `home.rs`, `search.rs`, `channel.rs`, `playlist.rs`, `pages/mod.rs`):
+    - **Раскладка (1366×768, `docs/DESIGN.md`):** слева видео 16:9 (~63% рабочей ширины, `760×427` DIP на 1366×728), под ним название, просмотры/дата/подписчики, кнопка «Открыть канал: …» (`→ ChannelPage`), кнопка «Показать описание ▾» / «Свернуть описание ▴» и превью описания; справа колонка «Далее» (`VerticalList` + `draw_compact_video_row`), а при раскрытии описания — прокручиваемая панель полного описания с колёсиком мыши и сенсорным перетаскиванием, не перекрывающая видео.
+    - **Плеер (`media::Player` через `VideoSurfaceHost`):** создаётся на общем `ctx.d3d_device()`, извлечение (`DataRequest::Streams`) и загрузка деталей (`DataRequest::Video`) стартуют сразу в `on_enter`, воспроизведение начинается автоматически. Пробуждение UI-потока от фоновых потоков MF/tokio через `UiMessageSender` (`PlayerWakeup`), таймер опроса 100 мс без лишней перерисовки UI-оверлея при скрытом HUD. Поддержаны `on_device_lost` (`player.reset_device`), чистое освобождение (`player.close()` + `clear_swapchain()` в `on_leave`), автоматическое переизвлечение (`DataRequest::StreamsFull`) при `PlayerError::needs_reextract()` (HTTP 403 / отказ MSE без `itag 18`) с немедленным закрытием старой сессии плеера, чтобы параллельная дорожка не перебивала переизвлечение.
+    - **HUD (`metro_ui::widgets::hud_logic`):** `SeekBar` (зона касания 40 px, отображение буфера, подсказка времени над ползунком, перемотка один раз при отпускании), `TapDetector` (одиночный тап с задержкой 300 мс = скрыть/показать HUD; двойной тап по левому/правому краю и серия тапов = ∓10 с со значком обратной связи; двойной тап по центру = полный экран), `AutoHide` (3 с, держится на паузе/перетаскивании/открытом меню качества/загрузке), `key_command` (пробел/K, J/L, ←/→, F, F11, Esc), `format_position`, `clamp_seek`. Кнопка качества с кодеком (`720p · H.264 ▴`) открывает всплывающее меню всех доступных вариантов и переключает качество без перезапуска страницы с сохранением позиции. Иконки паузы (`||`) и полного экрана (4 уголка наружу/внутрь) рисуются геометрически без зависимости от шрифтовых глифов Windows 8.1.
+    - **Состояния:** загрузка («Готовлю видео…» + `ProgressRing` поверх затемнённого постера `hqdefault.jpg`), буферизация (`ProgressRing` + «Буферизация…»), завершение («Посмотреть снова»), ошибка с понятным текстом `ctx.strings().error_text(key)` и одной кнопкой — «Обновить видеодвижок» (`services::maybe_update_engine(ctx, true)` при `engine_update_suggested`, с автоповтором после `Updated`) либо «Повторить».
+    - **История и продолжение:** `services::record_view` при входе (без затирания прежней позиции), каждые 10 с активного воспроизведения, при паузе/перемотке/завершении и в `on_leave` (только если воспроизведение реально стартовало). При повторном входе в видео из истории — продолжение с сохранённой позиции через `media::Player::open_at`, если до конца осталось больше 30 с (`compute_resume_position`).
+  - **Небольшие доработки смежных модулей (в рамках 1.A3):**
+    - `crates/media/src/player.rs`: добавлен `Player::open_at(&PlayableStreams, QualityChoice, start_at_secs)` (переиспользует внутренний `open_resolved` для прямого старта DASH с нужного сегмента при продолжении из истории).
+    - `crates/media/src/mse.rs`: кэширование `detect_codec_caps_headless()` через `OnceLock`, чтобы повторные переходы на `VideoPage` не пересоздавали пробный `IMFMediaEngine`.
+    - `crates/app/src/services.rs`: добавлены `DataRequest::StreamsFull(id)`, `set_extractor_caps(...)` и опциональные `set_extractor_overrides(...)` для локального запуска с `--ytdlp`/`--qjs`.
+    - `crates/metro-ui/src/l10n.rs`: добавлены локализованные строки 1.A3 (RU/EN/UK, аддитивно).
+    - `crates/metro-ui/src/shell.rs` (попутный баг, выявленный при проверке полного экрана): исправлена реентрантная паника `RefCell already borrowed` при `SetFullscreen(true)` / `RequestExit` (`SetWindowPos` синхронно диспатчил `WM_SIZE` в `shell_wnd_proc` при активном `SHELL_STATE.borrow_mut()`; добавлены `try_borrow_mut()`, явный `gfx.resize` после `SetWindowPos` в `apply_fullscreen` и асинхронный `PostMessageW(WM_CLOSE)` для `RequestExit`).
+  - **Повторяемый сквозной автотест (`--video-selftest`):**
+    - Добавлен флаг `yutate.exe --video-selftest [--video-selftest-cycles=N]` (по умолчанию `N=10`) и поддержка в `cargo xtask vm-run --release --video-selftest --tools=target\vm-tools`.
+    - Прогоняет весь сценарий: поиск («космос») → видео 1 (720p) → перемотка (~30%) → меню качества → переключение на 360p с проверкой дрейфа → полный экран (`1366×768`) → выход и назад → видео 2 (720p, ~45%) → назад к главной (история с прогрессом) → повторный вход из истории с проверкой продолжения → 10 переходов видео ↔ результаты с замером WS/Commit и `live_mse_com_counts()`.
+    - Прежний `--shell-selftest` (1.B3) полностью сохранён и проверен.
+- **Зависимости и системные DLL (правила 5 и 11):**
+  - **0 новых внешних крейтов**, `Cargo.lock` не менялся.
+  - **0 новых системных DLL:** `cargo xtask deps-check` (debug и release) **13/13 PASS** (`advapi32`, `bcrypt`, `d2d1`, `d3d11`, `dcomp`, `dwrite`, `kernel32`, `mfplat`, `ntdll`, `ole32`, `oleaut32`, `user32`, `ws2_32`); `xtask/allowed-dlls.txt` не менялся.
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **4 712 448 Б (~4,49 МиБ)** (бюджет ≤ 15 МиБ).
+- **Оценка памяти новых структур (правило 4):**
+  - `VideoPage` (состояние HUD, меню качества ≤ 10 пунктов, `VideoDetails` + список «Далее» ~20 карточек): ~20–40 КиБ; `media::Player` и `ImageCache` работают в пределах ранее зафиксированных лимитов (`MSE ≤ 60 с`, `ImageCache ≤ 40 МиБ ОЗУ / 200 МиБ диск`, `GPU-кэш ≤ 64 битмапа`).
+  - В `on_leave` `Player` полностью закрывается и освобождается, `VideoSurfaceHost::clear_swapchain()` отвязывает swapchain, `IDXGIDevice3::Trim()` возвращает память ОС.
+- **Как проверено (команды и цифры):**
+  - `cargo xtask check`: **PASS** (`fmt`, `clippy --workspace --all-targets -- -D warnings`, **135/135 тестов** — 18 `app` включая 3 новых теста `pages::video`, 13 `media`, 23 `metro-ui`, 11 `platform`, 4 `updater`, 7 `xtask`, 53 + 6 фикстур `yt-core`, сборка `i686-win7-windows-msvc` + `deps-check` 13/13).
+  - `cargo xtask build --release` + `cargo xtask deps-check --release`: **PASS** (4,49 МиБ, 13/13 DLL).
+  - **Стенд C (ноутбук, `i686-win7` release, `--max-feature-level=9_3`):**
+    - `--video-selftest --video-selftest-cycles=2`: **PASS** (`v1_h=720`, `q_switched="360p · H.264"`, `drift=+0.15 с`, `fs=true`, `history_prog=true`, `resume_ok=true (53.7→53.7)`, `peak_ws=160.52 МиБ`, `live_com=0/0/0/0`).
+    - `--shell-selftest` (регрессия 1.B3): **PASS** (`suggest=8`, `search=20`, `load_more=58`, `ch_videos=30`, `ch_playlists=9`, `playlist=14`, `history=2`, `peak_ws=71.07 МиБ`).
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry Enterprise x86, 1366×768, чистый снимок «чистая Industry x86» не менялся, блокировка `test-myt.lock` соблюдена):**
+    - Команда: `cargo xtask vm-run --release --video-selftest --tools=target\vm-tools` (`--max-feature-level=9_3`, лог `target/vm-run/yutate-video-selftest-default-9_3.log`):
+      - Старт (первый кадр): WS **20,86 МиБ**, Commit **4,20 МиБ**.
+      - Видео 1 (`4SYXXGmN5jo`, 23:57): `Fast` 4 758 мс, `720p · H.264` DASH MSE, первый кадр **1 166 мс**, WS **97,66 МиБ**.
+      - Перемотка (~30%): `target=430.9 → pos=431.06 с` (`7:11 / 23:56`), WS **112,76 МиБ**.
+      - Смена качества: меню из 6 вариантов H.264 → `360p · H.264` (`640×360`), `before_pos=438.36 → after_pos=438.38` (**`drift=+0.02 с`**), WS снизился до **71,72 МиБ**.
+      - Полный экран: `1366×768` поверх панели задач, WS **84,50 МиБ**, выход и возврат к поиску.
+      - Видео 2 (`BBbfDz_B_3w`, 1:11:44): `Fast` 3 061 мс, `720p · H.264`, первый кадр **591 мс**, перемотка на 45% (`32:17`), WS **103,88 МиБ**.
+      - Главная (история): 2 видео с полосками прогресса (**31%** и **45%**), WS **50,71 МиБ**.
+      - Повторный вход в видео 1 из истории: кэш `0 мс`, `expected_pos=447.45 → actual_pos=447.56` (**`resume_ok=true`**), WS **96,73 МиБ**.
+      - **10 переходов видео ↔ результаты (`cycles=10/10`):**
+        - Нечётные (`4SYXXGmN5jo`, 720p): цикл 1 `107,96` → цикл 9 `101,80 МиБ` (**`-6,16 МиБ` ≤ 10 МиБ ✅**).
+        - Чётные (`BBbfDz_B_3w`, 720p): цикл 2 `109,21` → цикл 10 `104,86 МиБ` (**`-4,35 МиБ` ≤ 10 МиБ ✅**).
+        - На странице поиска после возврата: цикл 1 `55,09` → цикл 10 `47,80 МиБ` (**`-7,30 МиБ` ≤ 10 МиБ ✅**, commit `+1,38 МиБ`), `live_com=0/0/0/0` на каждом цикле ✅.
+        - Пик памяти за весь прогон (720p + UI + кэш миниатюр): **113,05 МиБ** (бюджет ≤ 250 МиБ ✅).
+      - Итог: **`selftest_status=PASS`**, `status=exited_cleanly`.
+    - **Снимки экрана ВМ (все 9 проверены визуально, `target/vm-run/`):**
+      - `screenshot-video-selftest-default-9_3-video_search_results.png` — результаты поиска «космос»;
+      - `screenshot-video-selftest-default-9_3-video_playing.png` — страница видео 720p (HUD, «Далее», кнопка канала, описание);
+      - `screenshot-video-selftest-default-9_3-video_seeked.png` — после перемотки на 30% (`7:11 / 23:56`);
+      - `screenshot-video-selftest-default-9_3-video_quality_menu.png` — меню качества с кодеками (`1080p..144p · H.264`);
+      - `screenshot-video-selftest-default-9_3-video_quality_switched.png` — `360p · H.264` на `7:18 / 23:56` + геометрическая иконка полного экрана;
+      - `screenshot-video-selftest-default-9_3-video_fullscreen.png` — полноэкранный режим `1366×768` с верхней полосой `←`, названием и нижним HUD;
+      - `screenshot-video-selftest-default-9_3-video_second.png` — второе видео 720p (`32:17 / 1:11:43`);
+      - `screenshot-video-selftest-default-9_3-video_home_history.png` — возврат на главную, «Недавно просмотренные (2)» с полосками прогресса 45% и 31%;
+      - `screenshot-video-selftest-default-9_3-video_resumed.png` — повторный вход из истории с продолжением с `7:27 / 23:56`.
+- **Что не сделано / заметки для оркестратора:**
+  - Кнопки аккаунта («Нравится», «Подписаться», «В плейлист») не делались — по плану 1.B4/после слияния.
+  - На реальном сенсорном экране планшета (двойной тап пальцем) не проверялось из-за отсутствия планшета (логика `TapDetector` и `SeekBar` покрыта юнит-тестами и общим трактом `WM_POINTER` из 1.B1).
+  - Рекомендация к 1.B1 (`metro-ui/src/shell.rs`): в заголовке окна кнопка `fs_btn` использует глиф `❐` (`U+2750`), который в системном `Segoe UI` на Windows 8.1 отсутствует (отображается квадратиком); в HUD `VideoPage` заменили на геометрические уголки, в шапке оболочки стоит сделать аналогично в C1.
+- **Bundle для оркестратора:** `target\a3.bundle` (`git bundle create target\a3.bundle origin/main..t/1.a3-video-page`).
 
 ### 1.B1. Оболочка приложения и базовые виджеты
 Статус: done

@@ -3,7 +3,7 @@
 //! - состояние ленты `yt_core::feed::FeedState<Item>` (первая страница, подгрузка, конец, пусто, ошибки);
 //! - карточки каналов в полоске сверху (если YouTube вернул каналы в выдаче);
 //! - горизонтальная виртуализированная сетка видеоплиток (`HorizontalTileGrid`) с подгрузкой у края;
-//! - клик по плитке видео → `VideoStubPage`, по карточке канала → `ChannelPage`.
+//! - клик по плитке видео → `VideoPage`, по карточке канала → `ChannelPage`.
 
 use metro_ui::widgets::{
     Button, ButtonStyle, HorizontalTileGrid, ProgressRing, StatusView, TileGridEvent,
@@ -16,7 +16,8 @@ use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::{ChannelCard, Item, VideoCard};
 
 use crate::pages::search_bar::{SearchBar, SearchBarAction};
-use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoStubPage};
+use crate::pages::video::parse_duration_text;
+use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoPage};
 use crate::services::{self, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 202;
@@ -45,6 +46,7 @@ pub struct SearchPage {
     size: Size,
     selftest: Option<LiveSelftest>,
     selftest_logged_results: bool,
+    selftest_video_logged_tick: Option<u32>,
 }
 
 impl SearchPage {
@@ -78,6 +80,7 @@ impl SearchPage {
             size: Size::default(),
             selftest,
             selftest_logged_results: false,
+            selftest_video_logged_tick: None,
         }
     }
 
@@ -171,7 +174,36 @@ impl SearchPage {
 
     fn open_video(&self, ctx: &mut PageContext<'_>, card: VideoCard) {
         let s = ctx.strings();
-        ctx.navigate(Box::new(VideoStubPage::new(s, card, self.selftest.clone())));
+        ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
+    }
+
+    /// Выбирает пару подходящих не-прямых видео (желательно длительностью ≥ 2 мин) для `--video-selftest`.
+    fn pick_selftest_video_pair(&self) -> Option<(VideoCard, VideoCard)> {
+        let preferred: Vec<&VideoCard> = self
+            .video_cards
+            .iter()
+            .filter(|v| {
+                !v.is_live
+                    && !v.id.is_empty()
+                    && parse_duration_text(&v.duration_text)
+                        .map(|s| (120..=7200).contains(&s))
+                        .unwrap_or(false)
+            })
+            .collect();
+        let fallback: Vec<&VideoCard> = self
+            .video_cards
+            .iter()
+            .filter(|v| !v.is_live && !v.id.is_empty())
+            .collect();
+
+        let first = preferred.first().or_else(|| fallback.first()).copied()?;
+        let second = preferred
+            .iter()
+            .chain(fallback.iter())
+            .find(|v| v.id != first.id)
+            .copied()
+            .unwrap_or(first);
+        Some((first.clone(), second.clone()))
     }
 
     fn advance_selftest(&mut self, ctx: &mut PageContext<'_>) {
@@ -238,6 +270,103 @@ impl SearchPage {
                 ));
                 st.set_step(SelftestStep::BackToHomeHistory);
                 ctx.go_back();
+            }
+            SelftestStep::VideoSearchLoaded => {
+                if !self.video_cards.is_empty()
+                    && matches!(self.feed.status(), FeedStatus::Ready | FeedStatus::End)
+                {
+                    if self.selftest_video_logged_tick.is_none() && ticks >= 4 {
+                        self.selftest_video_logged_tick = Some(ticks);
+                        if let Some((v1, v2)) = self.pick_selftest_video_pair() {
+                            platform::logging::info(&format!(
+                                "selftest_stage=video_search_results count={} v1={} ({}) v2={} ({})",
+                                self.video_cards.len(),
+                                v1.id,
+                                v1.duration_text,
+                                v2.id,
+                                v2.duration_text
+                            ));
+                            st.set_video_pair(v1, v2);
+                        }
+                    }
+                    if let Some(t0) = self.selftest_video_logged_tick {
+                        if ticks.saturating_sub(t0) >= 6 {
+                            if let Some(v1) = st.video1_card() {
+                                st.set_step(SelftestStep::Video1Play);
+                                self.open_video(ctx, v1);
+                            } else {
+                                st.finish_video_flow();
+                                ctx.request_exit();
+                            }
+                        }
+                    }
+                } else if ticks >= 48 {
+                    platform::logging::warn("selftest_stage=video_search_results timeout");
+                    st.finish_video_flow();
+                    ctx.request_exit();
+                }
+            }
+            SelftestStep::VideoBackToSearchForSecond if ticks >= 4 => {
+                platform::logging::info(&format!(
+                    "selftest_stage=video_back_search count={}",
+                    self.video_cards.len()
+                ));
+                if let Some(v2) = st.video2_card() {
+                    st.set_step(SelftestStep::Video2Play);
+                    self.open_video(ctx, v2);
+                } else {
+                    st.set_step(SelftestStep::VideoHomeHistory);
+                    ctx.go_back();
+                }
+            }
+            SelftestStep::VideoBackToSearchForHome if ticks >= 3 => {
+                st.set_step(SelftestStep::VideoHomeHistory);
+                ctx.go_back();
+            }
+            SelftestStep::VideoLeakOnSearch => {
+                let ready = matches!(self.feed.status(), FeedStatus::Ready | FeedStatus::End);
+                if !ready && ticks < 48 {
+                    return;
+                }
+                if ticks < 4 {
+                    return;
+                }
+                let completed = st.leak_completed_cycles();
+                let mem = platform::query_memory_stats();
+                let ws_mib = mem.map(|m| m.working_set_mib()).unwrap_or(0.0);
+                let commit_mib = mem.map(|m| m.commit_mib()).unwrap_or(0.0);
+                let (c_eng, c_src, c_buf, c_ext) = media::mse::live_mse_com_counts();
+
+                if completed > 0 {
+                    st.record_leak_search_sample(ws_mib, commit_mib);
+                    platform::logging::info(&format!(
+                        "video_leak_search after_cycle={} ws_mib={:.2} commit_mib={:.2} live_com={}/{}/{}/{}",
+                        completed, ws_mib, commit_mib, c_eng, c_src, c_buf, c_ext
+                    ));
+                }
+
+                if completed >= st.leak_target_cycles() {
+                    st.finish_video_flow();
+                    return;
+                }
+
+                let next_cycle = st.begin_next_leak_cycle();
+                let card = if next_cycle % 2 == 1 {
+                    st.video1_card()
+                } else {
+                    st.video2_card()
+                }
+                .or_else(|| self.video_cards.first().cloned());
+
+                if let Some(c) = card {
+                    st.set_step(SelftestStep::VideoLeakInVideo);
+                    self.open_video(ctx, c);
+                } else {
+                    st.finish_video_flow();
+                }
+            }
+            SelftestStep::Done if ticks >= 4 => {
+                ctx.request_exit();
             }
             _ => {}
         }

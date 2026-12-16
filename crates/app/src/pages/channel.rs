@@ -3,7 +3,7 @@
 //! - вкладки-pivot в стиле Windows 8.1 Modern UI: «Видео» и «Плейлисты»;
 //! - «Видео»: горизонтальная сетка плиток (`HorizontalTileGrid`) + `FeedState<Item>` + подгрузка;
 //! - «Плейлисты»: вертикальный список (`VerticalList<PlaylistCard>`) + `FeedState<Item>` + подгрузка;
-//! - клик по плейлисту → `PlaylistPage`, клик по видео → `VideoStubPage`.
+//! - клик по плейлисту → `PlaylistPage`, клик по видео → `VideoPage`.
 
 use metro_ui::widgets::{
     Button, ButtonStyle, HorizontalTileGrid, ListEvent, ProgressRing, StatusView, TileGridEvent,
@@ -17,7 +17,7 @@ use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::thumbs::{video_thumb, ThumbSize};
 use yt_core::{ChannelHeader, ChannelRef, ChannelTab, Item, PlaylistCard, VideoCard};
 
-use crate::pages::{page_left_margin, LiveSelftest, PlaylistPage, SelftestStep, VideoStubPage};
+use crate::pages::{page_left_margin, LiveSelftest, PlaylistPage, SelftestStep, VideoPage};
 use crate::services::{self, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 203;
@@ -662,7 +662,7 @@ impl Page for ChannelPage {
                 TileGridEvent::Clicked(idx) => {
                     if let Some(card) = self.video_cards.get(idx).cloned() {
                         let s = ctx.strings();
-                        ctx.navigate(Box::new(VideoStubPage::new(s, card, self.selftest.clone())));
+                        ctx.navigate(Box::new(VideoPage::new(s, card, self.selftest.clone())));
                     }
                     return true;
                 }

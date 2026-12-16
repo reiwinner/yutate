@@ -47,6 +47,8 @@ pub enum DataRequest {
     More(String),
     /// Потоки для плеера через yt-dlp (секунды — до минуты на слабом железе).
     Streams(String),
+    /// Принудительно полная ступень yt-dlp (`Stage::Full` с QuickJS — для `itag 18` или после 403 на `visionos`).
+    StreamsFull(String),
 }
 
 /// Что пришло.
@@ -105,6 +107,7 @@ pub struct EngineUpdateReply {
 
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 static EXTRACTOR: OnceLock<Arc<Extractor>> = OnceLock::new();
+static EXTRACTOR_OVERRIDES: OnceLock<(Option<String>, Option<String>)> = OnceLock::new();
 static UPDATE_STARTED: AtomicBool = AtomicBool::new(false);
 static HISTORY: OnceLock<Mutex<History>> = OnceLock::new();
 
@@ -146,11 +149,32 @@ pub fn save_history_async(ctx: &PageContext<'_>) {
     });
 }
 
+/// Необязательное переопределение путей `yt-dlp` / `qjs` из флагов командной строки (для локальной отладки).
+pub fn set_extractor_overrides(ytdlp: Option<String>, qjs: Option<String>) {
+    if ytdlp.is_none() && qjs.is_none() {
+        return;
+    }
+    let _ = EXTRACTOR_OVERRIDES.set((ytdlp.clone(), qjs.clone()));
+    if let Some(ex) = EXTRACTOR.get() {
+        ex.set_config(default_extractor_config(ytdlp, qjs));
+    }
+}
+
+/// Синхронизирует список кодеков `Extractor` с реальными возможностями Media Foundation (`media::Player::codec_caps`).
+pub fn set_extractor_caps(caps: CodecCaps) {
+    extractor().set_caps(caps);
+}
+
+fn current_extractor_config() -> yt_core::extract::ExtractorConfig {
+    let (ytdlp, qjs) = EXTRACTOR_OVERRIDES.get().cloned().unwrap_or((None, None));
+    default_extractor_config(ytdlp, qjs)
+}
+
 fn extractor() -> Arc<Extractor> {
     EXTRACTOR
         .get_or_init(|| {
             Arc::new(Extractor::new(
-                default_extractor_config(None, None),
+                current_extractor_config(),
                 CodecCaps::default(),
             ))
         })
@@ -173,24 +197,42 @@ pub fn locale_for(lang: Lang) -> Locale {
 /// Запустить запрос в фоне. Возвращает номер; ответ придёт в `Page::on_message`.
 pub fn request(ctx: &PageContext<'_>, req: DataRequest) -> u64 {
     let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
-    if let DataRequest::Streams(id) = req {
-        let ex = extractor();
-        ctx.spawn_blocking(move || {
-            let result = ex.extract(&id).map(|r| DataResult::Streams(Box::new(r)));
-            note_engine_result(&ex, &result);
-            AppMessage::custom(DataReply {
-                ticket,
-                result: result.map_err(DataError::from),
-            })
-        });
-        return ticket;
+    match req {
+        DataRequest::Streams(id) => {
+            let ex = extractor();
+            ctx.spawn_blocking(move || {
+                let result = ex.extract(&id).map(|r| DataResult::Streams(Box::new(r)));
+                note_engine_result(&ex, &result);
+                AppMessage::custom(DataReply {
+                    ticket,
+                    result: result.map_err(DataError::from),
+                })
+            });
+            ticket
+        }
+        DataRequest::StreamsFull(id) => {
+            let ex = extractor();
+            ctx.spawn_blocking(move || {
+                let result = ex
+                    .extract_full(&id)
+                    .map(|r| DataResult::Streams(Box::new(r)));
+                note_engine_result(&ex, &result);
+                AppMessage::custom(DataReply {
+                    ticket,
+                    result: result.map_err(DataError::from),
+                })
+            });
+            ticket
+        }
+        other => {
+            let client = InnerTubeClient::new(ctx.http_client().clone(), locale_for(ctx.lang()));
+            ctx.spawn(async move {
+                let result = run(&client, other).await.map_err(DataError::from);
+                AppMessage::custom(DataReply { ticket, result })
+            });
+            ticket
+        }
     }
-    let client = InnerTubeClient::new(ctx.http_client().clone(), locale_for(ctx.lang()));
-    ctx.spawn(async move {
-        let result = run(&client, req).await.map_err(DataError::from);
-        AppMessage::custom(DataReply { ticket, result })
-    });
-    ticket
 }
 
 async fn run(c: &InnerTubeClient, req: DataRequest) -> Result<DataResult, YtError> {
@@ -201,7 +243,9 @@ async fn run(c: &InnerTubeClient, req: DataRequest) -> Result<DataResult, YtErro
         DataRequest::Channel(id, tab) => DataResult::Channel(Box::new(c.channel(&id, tab).await?)),
         DataRequest::Playlist(id) => DataResult::Playlist(Box::new(c.playlist(&id).await?)),
         DataRequest::More(token) => DataResult::Feed(c.continuation(&token).await?),
-        DataRequest::Streams(_) => unreachable!("Streams обрабатывается в request()"),
+        DataRequest::Streams(_) | DataRequest::StreamsFull(_) => {
+            unreachable!("Streams обрабатывается в request()")
+        }
     })
 }
 
@@ -218,7 +262,7 @@ fn note_engine_result(ex: &Extractor, result: &Result<DataResult, ExtractError>)
             "engine: rolled back to {}",
             layout.active().version
         ));
-        ex.set_config(default_extractor_config(None, None));
+        ex.set_config(current_extractor_config());
     }
 }
 
@@ -255,7 +299,7 @@ pub fn maybe_update_engine(ctx: &PageContext<'_>, force: bool) {
             Ok(outcome) => {
                 platform::logging::info(&format!("engine update: {outcome:?}"));
                 if matches!(outcome, updater::UpdateOutcome::Updated { .. }) {
-                    extractor().set_config(default_extractor_config(None, None));
+                    extractor().set_config(current_extractor_config());
                 }
             }
             Err(e) => platform::logging::warn(&format!("engine update failed: {e}")),

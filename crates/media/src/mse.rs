@@ -453,11 +453,18 @@ pub fn codec_caps_from_rows(rows: &[CodecProbeRow]) -> yt_core::extract::CodecCa
     }
 }
 
-/// Автономно определяет `CodecCaps` машины; при любой ошибке возвращает безопасный минимум 8.1 (H.264 + AAC).
+/// Автономно определяет `CodecCaps` машины (результат кэшируется на время работы процесса);
+/// при любой ошибке возвращает безопасный минимум 8.1 (H.264 + AAC).
 pub fn detect_codec_caps_headless() -> yt_core::extract::CodecCaps {
-    probe_codec_matrix_headless()
-        .map(|rows| codec_caps_from_rows(&rows))
-        .unwrap_or_default()
+    static CACHED_CAPS: std::sync::OnceLock<yt_core::extract::CodecCaps> =
+        std::sync::OnceLock::new();
+    CACHED_CAPS
+        .get_or_init(|| {
+            probe_codec_matrix_headless()
+                .map(|rows| codec_caps_from_rows(&rows))
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 /// Плеер DASH (раздельные видео и аудио потоки) на базе `IMFMediaEngine` + `IMFMediaSourceExtension`.

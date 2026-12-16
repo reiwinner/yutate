@@ -673,8 +673,16 @@ impl ShellState {
                     self.trigger_developer_report();
                 }
                 ShellOp::RequestExit => {
-                    // SAFETY: инициируем чистое закрытие окна.
-                    let _ = unsafe { DestroyWindow(self.hwnd) };
+                    // SAFETY: асинхронно отправляем `WM_CLOSE`, чтобы `DestroyWindow` не реентрантно
+                    // вызывал `shell_wnd_proc` при активном `RefCell::borrow_mut()` `SHELL_STATE`.
+                    let _ = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            self.hwnd,
+                            WM_CLOSE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
                 }
             }
         }
@@ -770,6 +778,8 @@ impl ShellState {
                 )
             };
         }
+        let (phys_w, phys_h) = get_client_size(self.hwnd);
+        let _ = self.gfx.resize(phys_w, phys_h);
         self.relayout_active_page();
     }
 
@@ -940,8 +950,7 @@ impl ShellState {
                 return;
             }
             if c_close {
-                // SAFETY: закрываем окно.
-                let _ = unsafe { DestroyWindow(self.hwnd) };
+                self.process_ops(vec![ShellOp::RequestExit]);
                 return;
             }
         }
@@ -1707,10 +1716,14 @@ unsafe extern "system" fn shell_wnd_proc(
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
             if width > 0 && height > 0 {
                 SHELL_STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        let _ = st.gfx.resize(width, height);
-                        st.relayout_active_page();
-                        let _ = st.tick_and_render();
+                    // `SetWindowPos` внутри `apply_fullscreen` / `WM_DPICHANGED` синхронно шлёт `WM_SIZE`
+                    // при уже заимствованном `SHELL_STATE`; в этом случае размер обновляет сам вызывающий код.
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            let _ = st.gfx.resize(width, height);
+                            st.relayout_active_page();
+                            let _ = st.tick_and_render();
+                        }
                     }
                 });
             }
@@ -1718,19 +1731,24 @@ unsafe extern "system" fn shell_wnd_proc(
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             SHELL_STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    if !st.is_fullscreen {
-                        let work = get_work_area();
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            work.left,
-                            work.top,
-                            work.right - work.left,
-                            work.bottom - work.top,
-                            windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
-                                | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
-                        );
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if !st.is_fullscreen {
+                            let work = get_work_area();
+                            let _ = SetWindowPos(
+                                hwnd,
+                                None,
+                                work.left,
+                                work.top,
+                                work.right - work.left,
+                                work.bottom - work.top,
+                                windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+                            );
+                            let (phys_w, phys_h) = get_client_size(hwnd);
+                            let _ = st.gfx.resize(phys_w, phys_h);
+                            st.relayout_active_page();
+                        }
                     }
                 }
             });
@@ -1738,9 +1756,11 @@ unsafe extern "system" fn shell_wnd_proc(
         }
         WM_PAINT => {
             SHELL_STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.ui_dirty = true;
-                    let _ = st.tick_and_render();
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.ui_dirty = true;
+                        let _ = st.tick_and_render();
+                    }
                 }
             });
             let _ = ValidateRect(hwnd, None);
@@ -1878,10 +1898,12 @@ unsafe extern "system" fn shell_wnd_proc(
         }
         WM_CAPTURECHANGED => {
             SHELL_STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    if st.mouse_captured {
-                        st.mouse_captured = false;
-                        st.dispatch_input(InputEvent::PointerCancel { pointer_id: 0 });
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.mouse_captured {
+                            st.mouse_captured = false;
+                            st.dispatch_input(InputEvent::PointerCancel { pointer_id: 0 });
+                        }
                     }
                 }
             });

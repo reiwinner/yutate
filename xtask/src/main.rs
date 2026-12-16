@@ -142,7 +142,9 @@ Commands:
       --no-max-feature-level   Disable default --max-feature-level=9_3
       --probe-net           Run headless --probe-net check (no window/screenshot)
       --bench-scroll        Run inertial scroll FPS benchmark (--exit-after-ms 18000)
-      --shell-selftest      Run 1.B1 shell self-test (input, nav, 200-tile grid, dev report ZIP)
+      --shell-selftest      Run 1.B3 shell navigation self-test (search, channel, playlist, history)
+      --video-selftest      Run 1.A3 video page self-test (search, play, seek, quality, fullscreen, history, 10x leak)
+      --video-selftest-cycles=<n>  Override transition cycles for --video-selftest (default: 10)
       --legacy-hub          Run Phase 0.8 60-tile hub prototype (for A/B comparison)
       --cli=<args>          Run headless CLI mode with stdout/stderr saved to target/vm-run/yutate-cli.log
       --tools=<dir>         Copy local directory to tools\\ next to yutate.exe in VM
@@ -274,6 +276,12 @@ fn main() -> ExitCode {
                     "--probe-net" => opts.probe_net = true,
                     "--bench-scroll" => opts.bench_scroll = true,
                     "--shell-selftest" => opts.shell_selftest = true,
+                    "--video-selftest" => opts.video_selftest = true,
+                    "--video-selftest-cycles" => {
+                        if let Some(s) = it.next() {
+                            opts.video_selftest_cycles = s.parse::<u32>().ok();
+                        }
+                    }
                     "--legacy-hub" => opts.legacy_hub = true,
                     "--no-restore" => opts.no_restore = true,
                     "--gui" => opts.gui = true,
@@ -294,6 +302,8 @@ fn main() -> ExitCode {
                             opts.cli = Some(s.to_string());
                         } else if let Some(s) = other.strip_prefix("--tools=") {
                             opts.tools = Some(PathBuf::from(s));
+                        } else if let Some(s) = other.strip_prefix("--video-selftest-cycles=") {
+                            opts.video_selftest_cycles = s.parse::<u32>().ok();
                         }
                     }
                 }
