@@ -359,7 +359,7 @@ impl ShellState {
             back_btn: Button::new("←", ButtonStyle::IconCircle),
             more_btn: Button::new("…", ButtonStyle::Subtle),
             min_btn: Button::new("—", ButtonStyle::Subtle),
-            fs_btn: Button::new("□", ButtonStyle::Subtle),
+            fs_btn: Button::new("", ButtonStyle::Subtle),
             close_btn: Button::new("✕", ButtonStyle::Subtle),
             command_bar_open: false,
             command_items: Vec::new(),
@@ -427,8 +427,6 @@ impl ShellState {
             .set_rect(Rect::new(right - btn_w * 3.0, top_y, btn_w, btn_h));
         self.more_btn
             .set_rect(Rect::new(right - btn_w * 4.0, top_y, btn_w, btn_h));
-        self.fs_btn
-            .set_label(if self.is_fullscreen { "❐" } else { "□" });
     }
 
     fn rebuild_command_bar(&mut self) {
@@ -440,7 +438,7 @@ impl ShellState {
             CommandAction::new("shell:dev_report", "ZIP", s.cmd_dev_report),
             CommandAction::new(
                 "shell:fullscreen",
-                if self.is_fullscreen { "❐" } else { "□" },
+                "",
                 if self.is_fullscreen {
                     s.cmd_windowed
                 } else {
@@ -1173,6 +1171,7 @@ impl ShellState {
         let can_go_back = !self.pages.is_empty();
         let hdr_h = self.header_height();
         let theme = self.theme;
+        let is_fullscreen = self.is_fullscreen;
         let strings = l10n::strings(self.lang);
         let uwf_enabled = self.uwf_enabled;
         let command_bar_open = self.command_bar_open;
@@ -1240,6 +1239,19 @@ impl ShellState {
                 self.more_btn.render(rctx);
                 self.min_btn.render(rctx);
                 self.fs_btn.render(rctx);
+                let fs_fg = if !self.fs_btn.enabled {
+                    theme.text_secondary
+                } else if self.fs_btn.is_pressed() {
+                    theme.accent_text
+                } else {
+                    theme.text_primary
+                };
+                let fs_center = if self.fs_btn.is_pressed() && !theme.reduced_motion {
+                    self.fs_btn.rect.inset(1.0, 1.0).center()
+                } else {
+                    self.fs_btn.rect.center()
+                };
+                draw_fullscreen_icon(rctx, fs_center, is_fullscreen, fs_fg);
                 self.close_btn.render(rctx);
             }
 
@@ -1265,14 +1277,18 @@ impl ShellState {
                         if is_hov { theme.accent } else { Color::WHITE },
                         2.0,
                     );
-                    rctx.draw_text(
-                        &item.glyph,
-                        Rect::new(circle_center.x - 20.0, circle_center.y - 10.0, 40.0, 20.0),
-                        TextStyle::Small,
-                        Color::WHITE,
-                        TextAlign::Center,
-                        false,
-                    );
+                    if item.id == "shell:fullscreen" {
+                        draw_fullscreen_icon(rctx, circle_center, is_fullscreen, Color::WHITE);
+                    } else {
+                        rctx.draw_text(
+                            &item.glyph,
+                            Rect::new(circle_center.x - 20.0, circle_center.y - 10.0, 40.0, 20.0),
+                            TextStyle::Small,
+                            Color::WHITE,
+                            TextAlign::Center,
+                            false,
+                        );
+                    }
                     rctx.draw_text(
                         &item.label,
                         Rect::new(
@@ -1348,6 +1364,120 @@ impl ShellState {
             mem_end: (self.query_memory)(),
             image_stats: self.images.stats(),
         }
+    }
+}
+
+/// Рисует геометрическую иконку полного экрана (4 уголка наружу/внутрь) без зависимости от шрифта
+/// Windows 8.1 (в системном Segoe UI 8.1 отсутствует глиф `❐`).
+fn draw_fullscreen_icon(
+    ctx: &mut crate::graphics::RenderContext<'_>,
+    c: Point,
+    is_fullscreen: bool,
+    col: Color,
+) {
+    let h = 6.5;
+    let arm = 4.0;
+    let w = 1.6;
+    if !is_fullscreen {
+        // Вход в полный экран: 4 внешних угла.
+        ctx.draw_line(
+            Point::new(c.x - h, c.y - h + arm),
+            Point::new(c.x - h, c.y - h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x - h, c.y - h),
+            Point::new(c.x - h + arm, c.y - h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h - arm, c.y - h),
+            Point::new(c.x + h, c.y - h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h, c.y - h),
+            Point::new(c.x + h, c.y - h + arm),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x - h, c.y + h - arm),
+            Point::new(c.x - h, c.y + h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x - h, c.y + h),
+            Point::new(c.x - h + arm, c.y + h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h - arm, c.y + h),
+            Point::new(c.x + h, c.y + h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h, c.y + h),
+            Point::new(c.x + h, c.y + h - arm),
+            col,
+            w,
+        );
+    } else {
+        // Выход из полного экрана: 4 внутренних угла к центру.
+        ctx.draw_line(
+            Point::new(c.x - h, c.y - h + arm),
+            Point::new(c.x - h + arm, c.y - h + arm),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x - h + arm, c.y - h + arm),
+            Point::new(c.x - h + arm, c.y - h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h, c.y - h + arm),
+            Point::new(c.x + h - arm, c.y - h + arm),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h - arm, c.y - h + arm),
+            Point::new(c.x + h - arm, c.y - h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x - h, c.y + h - arm),
+            Point::new(c.x - h + arm, c.y + h - arm),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x - h + arm, c.y + h - arm),
+            Point::new(c.x - h + arm, c.y + h),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h, c.y + h - arm),
+            Point::new(c.x + h - arm, c.y + h - arm),
+            col,
+            w,
+        );
+        ctx.draw_line(
+            Point::new(c.x + h - arm, c.y + h - arm),
+            Point::new(c.x + h - arm, c.y + h),
+            col,
+            w,
+        );
     }
 }
 

@@ -2002,7 +2002,9 @@ impl Page for VideoPage {
                 self.initial_history_entry = prev;
                 self.resume_from_history_pending = prev.is_some();
                 let (pos, dur) = prev.unwrap_or((0.0, 0.0));
-                services::record_view(ctx, &self.card, pos, dur);
+                if !self.card.title.is_empty() {
+                    services::record_view(ctx, &self.card, pos, dur);
+                }
             }
         }
 

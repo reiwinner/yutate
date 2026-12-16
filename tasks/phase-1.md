@@ -447,10 +447,51 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - В C1: глиф `❐` у кнопки полного экрана в шапке оболочки нет в Segoe UI 8.1 — заменить геометрией, как в HUD A3.
 
 ### 1.C1. Упаковка и релиз-кандидат
-Статус: in-progress (готово: `.github/workflows/release.yml` — сборка, qjs, yt-dlp nightly с SHA256, app-local UCRT, zip, публикация по тегу; `docs/release/README-ru.txt`. Осталось: прогон на чистой ВМ, сверить README с реальным интерфейсом)
-Исполнитель: оркестратор + один поток.
+Статус: review
+Исполнитель: оркестратор + один поток (ветка `t/1.c1-release`).
 Сделать:
 - Архив `Yutate-26.12.20.N-win-x86.zip`: `yutate.exe`, `tools\yt-dlp\…`, `tools\qjs.exe`, app-local UCRT для yt-dlp (если решено в A1), `Прочитай меня.txt` — простая инструкция на русском (распаковать в «Документы», создать ярлык, что делать при ошибке и как отправить «Отчёт для разработчика»).
 - GitHub Actions: workflow релиза по тегу `v*` — сборка, `deps-check`, сборка qjs, загрузка yt-dlp nightly, проверка SHA256, упаковка, публикация релиза.
 - Прогон на **чистом** снимке ВМ: распаковать → запустить → поиск → 5 видео разных типов → канал → история → отчёт. Список найденного — в Handoff, исправления до заморозки.
 Приёмка: релиз `v26.12.20.1` на GitHub; сценарий проходит на чистой ВМ.
+
+**Handoff (1.C1, ветка `t/1.c1-release`, 2026-12-16):**
+- **Что сделано:**
+  - **Локальная сборка релиза `cargo xtask package` (`xtask/src/package.rs`, `xtask/src/main.rs`, `.gitignore`):**
+    - Собирает `yutate.exe` (`--release`, `i686-win7-windows-msvc`, `+crt-static`), прогоняет `deps-check --release`, раскладывает точную структуру `release.yml` в `dist\Yutate\` (`yutate.exe`, `tools\yt-dlp\` + `VERSION.txt`, `tools\qjs.exe` с дымовым тестом `2 + 2 == 4`, app-local UCRT в `tools\yt-dlp\` и `_internal\`, `LICENSE.txt`, `README.txt` в UTF-8 с BOM + CRLF), проверяет отсутствие секретов (`oauth*.json`, `client_secret*.json`, `*.local.*`, `account.bin`, `cookies.txt`), пакует `dist\Yutate-<версия>-win-x86.zip` и пишет `dist\SHA256SUMS.txt`. Работает полностью офлайн из `target\vm-tools` (плюс автодобор UCRT из Windows 10 SDK при отсутствии). Добавлено 3 юнит-теста `package::tests::*`, `/dist` добавлен в `.gitignore`.
+  - **Найдено и исправлено до заморозки:**
+    1. **Иконка полного экрана в шапке и панели команд (`crates/metro-ui/src/shell.rs`):** заменены шрифтовые глифы `□`/`❐` (глиф `❐` отсутствует в системном Segoe UI Windows 8.1) на геометрические 4 уголка наружу/внутрь (как в HUD `VideoPage`) — и в кнопке шапки `fs_btn`, и в кружке панели команд `shell:fullscreen`.
+    2. **Обрезка 12-символьного кода входа Google (`crates/app/src/pages/login.rs`):** на регрессионном прогоне `--oauth --open-login` в ВМ обнаружено, что реальный код Google вида `XQD-NTN-QD...` обрезался многоточием в рамке шириной `440 DIP`. Расширена правая колонка (`clamp(320, 680)`) и рамка кода (`min(580)`), добавлен адаптивный выбор шрифта (`PageTitle` / `SectionTitle` на узких окнах). На повторном прогоне в ВМ код `MFB-BFV-TRMN` (12 символов) помещается полностью с запасом.
+    3. **Переводы строк в `README.txt` и `LICENSE.txt` для Блокнота Windows 8.1 (`xtask/src/package.rs`, `.github/workflows/release.yml`):** оба файла в репозитории имеют Unix-переносы LF, которые Блокнот Windows 8.1 склеивает в одну строку. Добавлена нормализация `LF → CRLF` при сборке архива и в `xtask package`, и в `release.yml`. Проверено открытием `README.txt` в Блокноте внутри чистой ВМ (`rc-00-readme-notepad.png`).
+    4. **Сверка `docs/release/README-ru.txt` с реальным интерфейсом:** исправлено ошибочное указание «кнопку „…“ внизу» на реальное **«кнопку „…“ справа вверху»** (панель команд открывается внизу); уточнены поиск (подсказки, кнопка «Найти», вставка ссылки YouTube), управление видео, канал/плейлисты, история, ограничение 18+; добавлен понятный раздел **«Вход в аккаунт Google (по желанию)»** (как положить `oauth.json` рядом с `yutate.exe` — делает владелец — и как войти через «…» справа вверху → «Войти» → QR / `google.com/device` → «Подписки»).
+    5. **Открытие видео по прямой ссылке YouTube в строке поиска (`crates/app/src/pages/search_bar.rs`, `home.rs`, `search.rs`, `video.rs`):** вставка `https://www.youtube.com/watch?v=...`, `youtu.be/...`, `/shorts/...`, `/live/...` открывает страницу видео напрямую (с валидацией 11-символьного ID и юнит-тестом), а неудачные URL без заголовка не засоряют историю просмотров.
+- **Зависимости и системные DLL (правила 5 и 11):**
+  - **0 новых крейтов** (`Cargo.lock` не менялся), **0 новых `unsafe`**, **0 новых DLL** (`deps-check` debug и release: **13/13 PASS**, белый список не менялся).
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **4 839 424 Б (~4,62 МиБ)** (бюджет ≤ 15 МиБ).
+  - Размер релизного архива `dist\Yutate-26.12.16.1-win-x86.zip`: **23 385 614 Б (22,30 МиБ)**, 173 файла (`yutate.exe`, `README.txt` UTF-8 BOM + CRLF, `LICENSE.txt` CRLF, `tools\qjs.exe` 0.18.0, `tools\yt-dlp\` 2026.12.14.235905 с `VERSION.txt` и app-local UCRT в корне и `_internal\`, 0 секретов / `oauth.json`), SHA-256 `eac53412421bf850f8043a37481c29ad7333a72bc8a06dd92a0139bfc5cc7f12`.
+- **Как проверено (команды и цифры, блокировка `C:\agent-projects\test-myt.lock` соблюдена, снимок «чистая Industry x86» не менялся):**
+  - **`cargo xtask check`: PASS** (`fmt`, `clippy --workspace --all-targets -- -D warnings`, **145/145 тестов**: 25 `app`, 13 `media`, 23 `metro-ui`, 11 `platform`, 4 `updater`, 10 `xtask`, 53 `yt-core`, 6 фикстур InnerTube; сборка `i686-win7-windows-msvc` + `deps-check` 13/13).
+  - **1. Регрессия объединённого `main` (1.A3 + 1.B4) в ВМ `test-myt` (`--max-feature-level=9_3`):**
+    - `cargo xtask vm-run --release --video-selftest --tools=target\vm-tools`: **PASS** (`v1_h=720`, first frame 1 881 мс, `q_switched="360p · H.264"`, `q_drift=+0.03 с`, `fs=true`, `v2=true`, `history_prog=true`, `resume_ok=true (446.0->446.3)`, 10/10 циклов утечек: `odd=-13.45`, `even=-7.66`, `search=-8.37 МиБ`, `live_com=0/0/0/0`, пик WS **111,34 МиБ** ≤ 250 МиБ).
+    - `cargo xtask vm-run --release --shell-selftest`: **PASS** (`suggest=8`, `search=20`, `load_more=39`, `ch_videos=30`, `ch_playlists=1`, `playlist=79`, `history=1`, `avg_fps=53,66 к/с`, пик WS **77,03 МиБ**, `decode_failures=0`).
+    - `cargo xtask vm-run --release --oauth --open-login` (после правки `login.rs` и `shell.rs`): **PASS** (`login_screen_ready qr_size=33 expires_s=1800`, WS **22,61 → 25,68 МиБ**, пик 27,17 МиБ, `50,93 к/с`, снимок `target/vm-run/screenshot-login.png` — полный 12-символьный код `MFB-BFV-TRMN` без обрезки и геометрическая иконка полного экрана в шапке).
+  - **2. Полный прогон релизного архива на ЧИСТОМ снимке ВМ «чистая Industry x86» (распаковка в `C:\Users\user\Documents\Yutate`, запуск `yutate.exe` реальным двойным щелчком в Проводнике, `cmdline=["C:\Users\user\Documents\Yutate\yutate.exe" ]` без тестовых флагов, лог `target/vm-run/rc-online.log`):**
+    - `README.txt` в Блокноте Windows 8.1 (`rc-00-readme-notepad.png`): кириллица и переносы строк читаемы ✅.
+    - Проводник → двойной щелчок по `yutate` (`rc-01-explorer-unpacked.png`, `rc-02-home-empty.png`): от щелчка до первого кадра **583 мс**, WS **21,87–23,71 МиБ**, `engine update: UpToDate("2026.12.14.235905")`.
+    - Поиск «космос»: подсказки (`rc-03-search-suggest.png`) → 20 результатов (`rc-04-search-results.png`), WS **42,68 МиБ**.
+    - 5 видео разных типов из `tests/videos.toml`:
+      1. Обычное `YE7VzlLtp-4` (Big Buck Bunny, 9:57): `Fast` **3 845 мс**, первый кадр **1 248 мс**, `720p · H.264` DASH MSE, WS **99,59 МиБ** (`rc-05-video1-regular.png`).
+      2. Музыка `dQw4w9WgXcQ` (Rick Astley, 3:34): `Fast` **3 687 мс**, первый кадр **688 мс**, `720p · H.264`, WS **103,81 МиБ** (`rc-06-video2-music.png`); полный экран `1366×768` WS **126,49 МиБ** (`rc-06b-video2-fullscreen.png`).
+      3. Длинное `mPZkdNFkNps` (8:00:14): `Fast` **3 545 мс**, первый кадр **969 мс**, `720p · H.264`, WS **116,35 МиБ** (`rc-07-video3-long.png`); на сегменте `#9` YouTube отдал HTTP 403 → сработал штатный `auto_reextract` без падения.
+      4. 18+ `07FYdnEawAQ`: `key=error_age_restricted`, понятный экран «У этого видео ограничение по возрасту…», WS **33,27 МиБ** (`rc-08-video4-age18.png`).
+      5. Недоступное в регионе `sJL6WA-aGkQ`: `key=error_geo_blocked`, понятный экран «Это видео недоступно в вашей стране.», WS **72,86 МиБ** (`rc-09-video5-unavailable.png`).
+    - Канал (`Rick Astley` → вкладка «Видео» `rc-10-channel-videos.png` → «Плейлисты» `rc-11-channel-playlists.png`) → Плейлист (`Rick Astley Live at The O2`, `rc-12-playlist.png`) → назад `←` на главную: «Недавно просмотренные (4)» с полосками прогресса, WS **85,16 МиБ** (`rc-13-home-history.png`).
+    - Кнопка «…» справа вверху (`rc-14-command-bar.png` — все иконки панели команд чёткие, включая геометрический полный экран) → «Отчёт для разработчика» (`rc-15-dev-report-toast.png`): за **648 мс** создан `Yutate-report-20261216-221832.zip` (5 838 Б) на Рабочем столе; проверены `system-info.txt` (`Windows Embedded 8.1 Industry Enterprise 6.3.9600`, `UWF enabled: false`, `ucrtbase.dll (app-local): true`, `yt-dlp: 2026.12.14.235905`, `qjs: 0.18.0`) и `logs/yutate.log`, поиск секретов — **0 совпадений**.
+    - Пик памяти за всю сессию: **151,11 МиБ** (бюджет ≤ 250 МиБ ✅), `decode_failures=0`, чистое завершение кнопкой `✕` (`status=exited_cleanly`).
+  - **3. Первый запуск на ЧИСТОМ снимке ВМ БЕЗ интернета (`setlinkstate1 off`, `target/vm-run/rc-offline.log`):**
+    - Распаковка в «Документы», двойной щелчок по `yutate.exe` → первый кадр за **686 мс**, WS **22,19–22,58 МиБ**, фоновый автообновитель тихо залогировал ошибку сети без падения (`rc-offline-01-home.png`).
+    - Поиск «космос» без сети → понятный экран **«Не удалось загрузить / Нет подключения к интернету. Проверьте Wi-Fi и попробуйте снова. / [Повторить]»**, WS **23,18 МиБ**, чистое завершение (`rc-offline-02-search-error.png`).
+- **Что остаётся за оркестратором / владельцем:**
+  - Обновить `VERSION` на `26.12.20.1`, слить `t/1.c1-release` в `main`, запушить и поставить тег `v26.12.20.1` для публикации релиза на GitHub.
+  - Прогон на реальном стенде B (Dell Latitude E6530 с Windows 8.1 32-bit, DXVA) и живое подтверждение входа тестовым аккаунтом Google — за владельцем.
+- **Bundle для оркестратора:** `target\c1.bundle` (`git bundle create target\c1.bundle origin/main..t/1.c1-release`).

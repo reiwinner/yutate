@@ -396,9 +396,85 @@ impl SearchBar {
     }
 }
 
+/// Если в строку поиска вставили прямую ссылку на видео YouTube (`youtube.com/watch?v=...`,
+/// `youtu.be/...`, `youtube.com/shorts/...`, `youtube.com/live/...`), возвращает 11-символьный ID.
+pub(crate) fn extract_youtube_video_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let (host, rest) = without_scheme.split_once('/')?;
+    let host_lc = host.to_ascii_lowercase();
+    let id_raw = if host_lc == "youtu.be" || host_lc == "www.youtu.be" {
+        rest.split(['?', '#', '/']).next()?
+    } else if matches!(
+        host_lc.as_str(),
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com"
+    ) {
+        if let Some(after_watch) = rest.strip_prefix("watch?") {
+            let query = after_watch.split('#').next().unwrap_or(after_watch);
+            query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("v="))?
+                .split(['&', '#', '/'])
+                .next()?
+        } else {
+            let after_shorts = rest
+                .strip_prefix("shorts/")
+                .or_else(|| rest.strip_prefix("live/"))
+                .or_else(|| rest.strip_prefix("embed/"))?;
+            after_shorts.split(['?', '#', '/']).next()?
+        }
+    } else {
+        return None;
+    };
+
+    if is_valid_youtube_id(id_raw) {
+        Some(id_raw.to_string())
+    } else {
+        None
+    }
+}
+
+fn is_valid_youtube_id(s: &str) -> bool {
+    s.len() == 11
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_video_id_from_youtube_urls_only() {
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/watch?v=sJL6WA-aGkQ"),
+            Some("sJL6WA-aGkQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://m.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=42s"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtu.be/YE7VzlLtp-4?si=abc"),
+            Some("YE7VzlLtp-4".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("youtube.com/shorts/_0X47Y4kVTE"),
+            Some("_0X47Y4kVTE".to_string())
+        );
+        assert_eq!(extract_youtube_video_id("космос"), None);
+        assert_eq!(extract_youtube_video_id("YE7VzlLtp-4"), None);
+        assert_eq!(
+            extract_youtube_video_id("https://example.com/watch?v=dQw4w9WgXcQ"),
+            None
+        );
+    }
 
     #[test]
     fn suggestion_hit_testing_matches_rows() {

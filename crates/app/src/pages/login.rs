@@ -279,10 +279,10 @@ impl Page for LoginPage {
 
         let gap = 52.0;
         self.right_col_x = self.qr_area.right() + gap;
-        self.right_col_w = (size.width - self.right_col_x - right_pad).clamp(320.0, 580.0);
+        self.right_col_w = (size.width - self.right_col_x - right_pad).clamp(320.0, 680.0);
 
         let code_y = content_top + 104.0;
-        self.code_box_rect = Rect::new(self.right_col_x, code_y, self.right_col_w.min(440.0), 86.0);
+        self.code_box_rect = Rect::new(self.right_col_x, code_y, self.right_col_w.min(580.0), 86.0);
 
         let timer_y = self.code_box_rect.bottom() + 22.0;
         self.poll_ring
@@ -383,18 +383,26 @@ impl Page for LoginPage {
                     false,
                 );
 
-                // Карточка с крупным кодом.
+                // Карточка с крупным кодом (подбираем размер шрифта так, чтобы 11-символьный код вида
+                // `XXX-XXX-XXX` никогда не обрезался многоточием даже с широкими буквами).
                 ctx.fill_rect(self.code_box_rect, theme.surface);
                 ctx.stroke_rect(self.code_box_rect, theme.accent, 2.0);
+                let use_large_code =
+                    self.code_box_rect.width >= 520.0 && code.user_code.chars().count() <= 12;
+                let (code_style, code_top_pad, code_h) = if use_large_code {
+                    (TextStyle::PageTitle, 6.0, 72.0)
+                } else {
+                    (TextStyle::SectionTitle, 22.0, 44.0)
+                };
                 ctx.draw_text(
                     &code.user_code,
                     Rect::new(
-                        self.code_box_rect.x + 16.0,
-                        self.code_box_rect.y + 6.0,
-                        (self.code_box_rect.width - 32.0).max(80.0),
-                        72.0,
+                        self.code_box_rect.x + 12.0,
+                        self.code_box_rect.y + code_top_pad,
+                        (self.code_box_rect.width - 24.0).max(80.0),
+                        code_h,
                     ),
-                    TextStyle::PageTitle,
+                    code_style,
                     theme.text_primary,
                     TextAlign::Center,
                     false,

@@ -7,5 +7,6 @@ client_secret*.json
 
 # Артефакты сборки Rust и временные файлы
 /target
+/dist
 *.pdb
 *.log

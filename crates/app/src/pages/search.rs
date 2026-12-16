@@ -15,7 +15,7 @@ use metro_ui::{
 use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::{ChannelCard, Item, VideoCard};
 
-use crate::pages::search_bar::{SearchBar, SearchBarAction};
+use crate::pages::search_bar::{extract_youtube_video_id, SearchBar, SearchBarAction};
 use crate::pages::video::parse_duration_text;
 use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestStep, VideoPage};
 use crate::services::{self, DataRequest, DataResult};
@@ -614,6 +614,19 @@ impl Page for SearchPage {
     fn on_input(&mut self, ctx: &mut PageContext<'_>, ev: &InputEvent) -> bool {
         let (handled, action) = self.search.on_input(ctx, ev);
         if let SearchBarAction::Submit(q) = action {
+            if let Some(video_id) = extract_youtube_video_id(&q) {
+                let card = VideoCard {
+                    id: video_id,
+                    title: String::new(),
+                    channel: yt_core::ChannelRef::default(),
+                    duration_text: String::new(),
+                    views_text: String::new(),
+                    published_text: String::new(),
+                    is_live: false,
+                };
+                self.open_video(ctx, card);
+                return true;
+            }
             self.start_search(ctx, q);
             return true;
         }
