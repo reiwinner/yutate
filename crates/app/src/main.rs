@@ -6,6 +6,7 @@ mod l10n;
 mod net_probe;
 mod player_dash;
 mod player_file;
+mod services;
 mod shell_pages;
 
 use std::fs::{self, OpenOptions};

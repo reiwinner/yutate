@@ -81,6 +81,21 @@ pub struct Strings {
     pub stub_error_message: &'static str,
     pub stub_error_button: &'static str,
     pub stub_loaded_more_notice: &'static str,
+
+    // Ошибки данных и видеодвижка (ключи из `yt_core::YtError::l10n_key` / `ExtractError::l10n_key`)
+    pub error_network: &'static str,
+    pub error_youtube_failed: &'static str,
+    pub error_youtube_changed: &'static str,
+    pub error_not_found: &'static str,
+    pub error_engine_missing: &'static str,
+    pub error_engine_broken: &'static str,
+    pub error_extract_timeout: &'static str,
+    pub error_age_restricted: &'static str,
+    pub error_geo_blocked: &'static str,
+    pub error_video_unavailable: &'static str,
+    pub error_no_playable_formats: &'static str,
+    pub error_extract_generic: &'static str,
+    pub live_badge: &'static str,
 }
 
 pub const RU: Strings = Strings {
@@ -155,6 +170,20 @@ pub const RU: Strings = Strings {
         "Не удалось загрузить страницу. Проверьте Wi‑Fi или интернет и нажмите кнопку ниже.",
     stub_error_button: "Вернуться на главную",
     stub_loaded_more_notice: "Подгружена следующая страница плиток",
+
+    error_network: "Нет подключения к интернету. Проверьте Wi‑Fi и попробуйте снова.",
+    error_youtube_failed: "YouTube сейчас не отвечает. Попробуйте чуть позже.",
+    error_youtube_changed: "YouTube что-то поменял у себя, и эту страницу не удалось прочитать. Попробуйте позже.",
+    error_not_found: "Ничего не найдено.",
+    error_engine_missing: "Не найден модуль воспроизведения (папка tools рядом с программой). Распакуйте архив Yutate заново.",
+    error_engine_broken: "Модуль воспроизведения не запустился. Приложение попробует его обновить — повторите через минуту.",
+    error_extract_timeout: "Видео слишком долго готовится. Попробуйте ещё раз.",
+    error_age_restricted: "У этого видео ограничение по возрасту — его можно посмотреть только после входа в аккаунт.",
+    error_geo_blocked: "Это видео недоступно в вашей стране.",
+    error_video_unavailable: "Видео недоступно: возможно, его удалили или сделали личным.",
+    error_no_playable_formats: "У этого видео нет формата, который умеет показывать этот компьютер.",
+    error_extract_generic: "Не удалось открыть видео. Попробуйте ещё раз.",
+    live_badge: "В ЭФИРЕ",
 };
 
 pub const EN: Strings = Strings {
@@ -229,6 +258,20 @@ pub const EN: Strings = Strings {
         "Could not load this page. Check your Wi‑Fi or internet connection and tap below.",
     stub_error_button: "Back to home",
     stub_loaded_more_notice: "Loaded next page of tiles",
+
+    error_network: "No internet connection. Check Wi‑Fi and try again.",
+    error_youtube_failed: "YouTube is not responding right now. Please try again a bit later.",
+    error_youtube_changed: "YouTube changed something on its side and this page could not be read. Please try again later.",
+    error_not_found: "Nothing found.",
+    error_engine_missing: "The playback module is missing (the tools folder next to the program). Please unpack the Yutate archive again.",
+    error_engine_broken: "The playback module did not start. The app will try to update it — try again in a minute.",
+    error_extract_timeout: "The video is taking too long to prepare. Please try again.",
+    error_age_restricted: "This video is age-restricted and can only be watched after signing in.",
+    error_geo_blocked: "This video is not available in your country.",
+    error_video_unavailable: "The video is unavailable: it may have been removed or made private.",
+    error_no_playable_formats: "This video has no format that this computer can play.",
+    error_extract_generic: "Could not open the video. Please try again.",
+    live_badge: "LIVE",
 };
 
 pub const UK: Strings = Strings {
@@ -303,7 +346,42 @@ pub const UK: Strings = Strings {
         "Не вдалося завантажити сторінку. Перевірте Wi‑Fi або інтернет і натисніть кнопку нижче.",
     stub_error_button: "Повернутися на головну",
     stub_loaded_more_notice: "Підвантажено наступну сторінку плиток",
+
+    error_network: "Немає підключення до інтернету. Перевірте Wi‑Fi і спробуйте ще раз.",
+    error_youtube_failed: "YouTube зараз не відповідає. Спробуйте трохи пізніше.",
+    error_youtube_changed: "YouTube щось змінив у себе, і цю сторінку не вдалося прочитати. Спробуйте пізніше.",
+    error_not_found: "Нічого не знайдено.",
+    error_engine_missing: "Не знайдено модуль відтворення (тека tools поруч із програмою). Розпакуйте архів Yutate заново.",
+    error_engine_broken: "Модуль відтворення не запустився. Застосунок спробує його оновити — повторіть за хвилину.",
+    error_extract_timeout: "Відео надто довго готується. Спробуйте ще раз.",
+    error_age_restricted: "Це відео має вікове обмеження — його можна переглянути лише після входу в акаунт.",
+    error_geo_blocked: "Це відео недоступне у вашій країні.",
+    error_video_unavailable: "Відео недоступне: можливо, його видалили або зробили приватним.",
+    error_no_playable_formats: "Це відео не має формату, який вміє показувати цей комп'ютер.",
+    error_extract_generic: "Не вдалося відкрити відео. Спробуйте ще раз.",
+    live_badge: "НАЖИВО",
 };
+
+impl Strings {
+    /// Текст ошибки по ключу из `yt_core` (`YtError::l10n_key`, `ExtractError::l10n_key`).
+    /// Неизвестный ключ — общий текст, чтобы пользователь никогда не увидел технический идентификатор.
+    pub fn error_text(&self, key: &str) -> &'static str {
+        match key {
+            "error_network" => self.error_network,
+            "error_youtube_failed" => self.error_youtube_failed,
+            "error_youtube_changed" => self.error_youtube_changed,
+            "error_not_found" => self.error_not_found,
+            "error_engine_missing" => self.error_engine_missing,
+            "error_engine_broken" => self.error_engine_broken,
+            "error_extract_timeout" => self.error_extract_timeout,
+            "error_age_restricted" => self.error_age_restricted,
+            "error_geo_blocked" => self.error_geo_blocked,
+            "error_video_unavailable" => self.error_video_unavailable,
+            "error_no_playable_formats" => self.error_no_playable_formats,
+            _ => self.error_extract_generic,
+        }
+    }
+}
 
 pub fn strings(lang: Lang) -> &'static Strings {
     match lang {

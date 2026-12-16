@@ -44,7 +44,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 ---
 
 ### 1.A1. Видеодвижок: извлечение ссылок (yt-dlp + qjs)
-Статус: in-progress (оркестратор сделал платформонезависимую часть в `yt-core::extract`: разбор JSON, качество/кодеки, двухступенчатый запуск с таймаутами и `CREATE_NO_WINDOW`, кэш, классификация ошибок, `yutate --extract <id>`; осталось — обновление yt-dlp с откатом и копированием app-local UCRT, проверка в ВМ)
+Статус: review (оркестратор: `yt-core::extract` + крейт `updater` — раскладка движка `tools\yt-dlp` / `%LOCALAPPDATA%\Yutate\engine\yt-dlp\<версия>`, обновление nightly с SHA-256, app-local UCRT, самотест, откат после 3 сбоев; CLI `--extract`, `--update-engine [--force]`, `--rollback-engine`; `crates/app/src/services.rs` — запросы для страниц. Exe в архиве называется `yt-dlp_x86.exe`. **Осталось потоку А: проверка в ВМ** — `--extract` для 5 видео из `tests/videos.toml`, `--update-engine --force`, подмена версии на старую → обновление, 3 сбоя → откат; цифры в Handoff)
 Поток: А. Ветка `t/1.a1-extractor` от main.
 Зачем: надёжно и быстро получать проигрываемые потоки на планшете (D-005, D-020, R3, R14).
 Сделать:
@@ -81,6 +81,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Состояния: загрузка («Готовлю видео…» с ProgressRing), ошибка с одной кнопкой («Повторить» / «Обновить видеодвижок»).
 - Извлечение стартует при открытии страницы (не дожидаясь Play); видео начинает играть само.
 - Запись в локальную историю (интерфейс истории — из B3).
+- Данные: `crate::services` — `request(ctx, DataRequest::Video(id))` и `DataRequest::Streams(id)`, ответ в `on_message` через `services::take_reply(&msg, ticket)`; текст ошибки — `ctx.strings().error_text(e.l10n_key)`, при `e.engine_update_suggested` — кнопка «Обновить видеодвижок» → `services::maybe_update_engine(ctx, true)`.
 Приёмка: в ВМ сценарий «результаты поиска → видео → перемотка → качество → полный экран → назад → другое видео» работает; снимки экрана в Handoff; память при 720p ≤ 250 МиБ.
 
 ### 1.B1. Оболочка приложения и базовые виджеты
@@ -178,6 +179,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - **Канал:** шапка (аватар, название, подписчики), вкладки «Видео» и «Плейлисты» (плейлист открывается списком видео).
 - **Локальная история:** хранение в `%LOCALAPPDATA%\Yutate\history.json` (или SQLite — обосновать), последние 200 видео; API для A3 «записать просмотр».
 - Нажатие на плитку видео → страница видео из A3 (до её готовности — временная страница-заглушка с названием).
+- Данные: `crate::services` (`Search`, `Suggest`, `Channel`, `Playlist`, `More` + `take_reply`); плитки — `services::video_tiles(..)` (миниатюры JPEG из `yt_core::thumbs`); главная в `on_enter` вызывает `services::maybe_update_engine(ctx, false)`. Тексты ошибок — `ctx.strings().error_text(..)`. Демо-страницы 1.B1 (`DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток) оставить только за флагом `--shell-selftest`.
 Приёмка: в ВМ сценарий «главная → поиск → результаты → канал → плейлист → назад → назад» работает плавно, без зависаний UI; снимки экрана в Handoff.
 
 ### 1.C1. Упаковка и релиз-кандидат
