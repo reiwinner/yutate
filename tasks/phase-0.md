@@ -291,8 +291,9 @@ Handoff:
 - Отложено: 5-минутный прогон и матрица на стенде B.
 
 ### 0.6. InnerTube: RustyPipe или своё
-Статус: ready (после 0.2)
+Статус: review
 Зачем: решение D-006.
+Контекст: PLAN.md §3 п.6, §4.3, §4.4, §9; DECISIONS D-006, D-009, D-012.
 Сделать:
 - Подключить RustyPipe, собрать под `i686-win7-windows-msvc` (включая C-зависимости).
 - Проверить: поиск, страница видео, канал, плейлист, комментарии, формат URL аватарок (можно ли получить JPEG), RSS-фиды каналов.
@@ -302,7 +303,42 @@ Handoff:
 - Если чего-то не хватает — оценить объём своей минимальной реализации (запросы `search`, `browse`, `next`).
 Приёмка: таблица «функция → работает / нет / как» и рекомендация по D-006 в отчёте.
 Handoff:
-Ревью:
+- **Что сделано:**
+  - Проведён полный аудит и экспериментальная проверка `rustypipe 0.11.4` (`features = ["rustls-tls-webpki-roots", "rss", "userdata"]`): лицензия (`GPL-3.0` на crates.io, `GPL-3.0-only` в `main`), дата последнего релиза (`2025-04-23`), живость upstream (`codeberg.org/ThetaDev/rustypipe`, последний кодовый коммит `2025-06-18`, CI падает) и форка `TeamPiped/rustypipe` (последний кодовый коммит `2026-05-31`, релизов нет, CI падает).
+  - Проверена сборка `rustypipe 0.11.4` под `i686-win7-windows-msvc` (`+crt-static`): из коробки **не собирается**, т.к. `rquickjs-sys 0.9.0` (C-библиотека QuickJS 1,53 МБ, неиспользуемая нами из-за D-005) не содержит 32-битных Windows-биндингов (`src/bindings/i686-win7-windows-msvc.rs` отсутствует, `bindgen` требует `libclang.dll`). С временным локальным патчем биндингов в `scratch/` замерен точный прирост `yutate.exe` (+3,59 МиБ release, +13,91 МиБ debug, +85 крейтов, 0 новых DLL).
+  - Проведён живой прогон `rustypipe 0.11.4`: `channel_playlists()` возвращает 0, `playlist()` падает на 3/3 плейлистах (`itemSectionRenderer empty`, т.к. YouTube перевёл их на `lockupViewModel`), `channel_videos()` путает число видео с подписчиками (`Veritasium`: 560 вместо 21,5M), `trending()` сломан, а при HTTP 302 на `visitor_data` крейт паникует в `.unwrap()` (`visitor_data.rs:113`). Кроме того, в RustyPipe нет главной (`FEwhat_to_watch`) и нет действий записи (лайк и др.).
+  - После фиксации замеров `rustypipe` и временный патч удалены; в `crates/yt-core` реализован минимальный исследовательский модуль `--probe-innertube` (`search`, `browse`, `next` с поддержкой `lockupViewModel`, Atom RSS-парсер, проверка JPEG-формата аватарок и миниатюр по magic bytes) на `serde` + `serde_json` + `reqwest/gzip` (без `unsafe`, без C-зависимостей, без новых DLL).
+  - Подробные таблицы, замеры, оценка объёма своей реализации (~1 500–1 900 LOC) и рекомендация по D-006 (**отказаться от RustyPipe в пользу своего минимального клиента InnerTube + RSS**) записаны в `docs/phase0/0.6.md`.
+- **Обоснование зависимостей (AGENTS.md, правило 5):**
+  - `serde 1.0.230` (`MIT OR Apache-2.0`, архив `.crate` ~83 КБ) и `serde_json 1.0.157` (`MIT OR Apache-2.0`, архив `.crate` ~155 КБ): разбор и сериализация JSON-запросов/ответов InnerTube; чистый Rust, без C-зависимостей, собираются из коробки на `i686-win7-windows-msvc` (`+crt-static`).
+  - Фича `gzip` у уже подключённого `reqwest 0.12.28` (`flate2` / `miniz_oxide` / `async-compression`, `MIT OR Apache-2.0`): сжатие JSON-ответов InnerTube (500 КБ–1,4 МБ несжатого JSON).
+  - Суммарный прирост release `yutate.exe` от минимального клиента InnerTube + RSS: **+244 224 Б (+238,5 КБ)** (итог **2 809 344 Б ≈ 2,68 МиБ** против 6,04 МиБ у RustyPipe).
+  - `rustypipe 0.11.4` (`GPL-3.0-only`) проверен и **не включён** в итоговый `Cargo.toml`.
+- **Новые системные DLL (правило 11):**
+  - Новых DLL **нет** (ровно 12 системных DLL из белого списка `xtask/allowed-dlls.txt`, `deps-check` зелёный). `xtask/allowed-dlls.txt` не менялся.
+- **Оценка памяти новых структур (правило 4):**
+  - Ответы InnerTube и изображения ограничены явными лимитами (`MAX_RESPONSE_BYTES = 8 МиБ`, `MAX_IMAGE_BYTES = 4 МиБ`), HTTP-пул ограничен (`pool_max_idle_per_host = 4`, `pool_idle_timeout = 30 s`).
+  - В ВМ `test-myt` (Windows 8.1 x86): Working Set вырос с 3,18 МиБ до **6,96 МиБ** после 17 запросов (пик **20,26 МиБ** во время разбора 1,4 МБ JSON-плейлиста), Commit **3,54 МиБ**.
+- **Проверки и цифры:**
+  - `cargo xtask check`: **PASS** (`fmt`, `clippy -D warnings`, 13 юнит-тестов, сборка `i686-win7-windows-msvc`, `deps-check`).
+  - `cargo xtask build --release` + `cargo xtask deps-check --release`: **PASS** (2 809 344 Б ≈ 2,68 МиБ, 12/12 DLL OK).
+  - Стенд C (хост Windows 10/11, release `i686-win7`): `yutate.exe --probe-innertube` — **17/17 PASS**, память после прогона **13,25 МиБ WS** (пик 26,56 МиБ) / 4,37 МиБ Commit.
+  - Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry x86, release, с блокировкой `test-myt.lock`, снимок не менялся): `yutate.exe --probe-innertube` — **17/17 PASS**, память **6,96 МиБ WS** (пик 20,26 МиБ) / 3,54 МиБ Commit.
+  - Формат картинок: аватарки (`yt3.ggpht.com` / `yt3.googleusercontent.com`) приходят с `-no-rj` и отдают чистый `JPEG` (`FF D8 FF`, 2 572 Б); видео-миниатюры из InnerTube с `?sqp=` отдают `WEBP` несмотря на `.jpg`, а прямые `i.ytimg.com/vi/<id>/{mqdefault,hqdefault}.jpg` — чистый `JPEG` (`FF D8 FF`).
+  - RSS-фиды каналов (`feeds/videos.xml`): 3/3 канала вернули по 15 свежих видео за 52–828 мс.
+- **Что не сделано (отложено):**
+  - Функции с cookies тестового аккаунта (главная/рекомендации `FEwhat_to_watch`, лента подписок `FEsubscriptions`, история `FEhistory`, «Смотреть позже» `VLWL`, лайк) — **отложено** (нет cookies тестового аккаунта).
+  - Экспериментальный ТВ-вход (`youtube.com/activate`) — **отложено** (нет тестового аккаунта).
+  - Примечание по инструментам: для гипотетической сборки `rquickjs-sys` через фичу `bindgen` на машине не хватает `libclang.dll` (LLVM), но при отказе от RustyPipe он не нужен.
+- **Предложения к плану / решениям (для оркестратора):**
+  - Обновить `D-006` в `docs/DECISIONS.md`: зафиксировать отказ от RustyPipe и собственную минимальную реализацию InnerTube + Atom RSS в `yt-core` (с единым парсером `lockupViewModel` + fallback на `videoRenderer`).
+  - В `PLAN.md` §4.4 закрепить: для видео-миниатюр на Windows 8.1 **не использовать** сырые URL с `?sqp=` из InnerTube (они отдают WebP даже с `.jpg`), а формировать прямые `https://i.ytimg.com/vi/<id>/mqdefault.jpg` (или `hqdefault.jpg`), для аватарок — гарантировать суффикс `-rj` (подменять `-rw` → `-rj`).
+  - В `PLAN.md` §9 / `D-012`: отказ от RustyPipe снимает принудительную привязку лицензии Yutate к `GPL-3.0-only`.
+Ревью (оркестратор, 2026-12-16, ночная проверка без владельца): **принято, в main ещё не слито**.
+- Рекомендация обоснована фактами (не собирается под i686-win7 без патча, ломается на `lockupViewModel`, плейлисты/каналы неверны, нет главной и записи, проект стоит с 2025, GPL-3.0, +3,6 МиБ). Принимаю: D-006 → своя минимальная реализация InnerTube + RSS за `YtBackend` (~1,5–1,9 тыс. строк, +~240 КБ, без C-зависимостей). При слиянии обновить D-006; вопрос лицензии снимается — выбор за владельцем (предложение: MIT OR Apache-2.0).
+- Важная находка: миниатюры из InnerTube с `?sqp=` — это WebP под расширением `.jpg`. Правило для Фазы 2: строить URL миниатюр самим (`/vi/<id>/mqdefault.jpg`, `hqdefault.jpg`), аватарки нормализовать `-rw` → `-rj`.
+- RSS-фиды живы (подписки без квоты — подтверждено).
+- Отложено: главная/подписки/история/«Смотреть позже» с cookies, ТВ-вход.
 
 ### 0.7. Google OAuth (device flow) + Data API
 Статус: ready (после 0.2; нужен проект Google Cloud от владельца)

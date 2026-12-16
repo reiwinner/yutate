@@ -27,6 +27,7 @@ struct CliArgs {
     play_url_file: Option<PathBuf>,
     play_dash_json: Option<PathBuf>,
     seek_after: Option<(u32, f64)>,
+    probe_innertube: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -57,6 +58,7 @@ impl CliArgs {
                 "--max-feature-level=9_3" => args.max_feature_level_9_3 = true,
                 "--probe-net" => args.probe_net = true,
                 "--probe-codecs" => args.probe_codecs = true,
+                "--probe-innertube" => args.probe_innertube = true,
                 "--play-url" => {
                     if let Some(u) = it.next() {
                         args.play_url = Some(u.as_ref().to_string());
@@ -194,6 +196,44 @@ fn main() {
         return;
     }
 
+    if cli.probe_innertube {
+        let _ = platform::attach_parent_console();
+        let mut emit = |line: &str| {
+            logger.log(line);
+            println!("{line}");
+        };
+        emit(&format!("yutate version={APP_VERSION}"));
+        emit("flags mode=probe_innertube");
+        if let Some(mem) = platform::query_memory_stats() {
+            emit(&format!(
+                "memory_before working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                mem.working_set_mib(),
+                mem.peak_working_set_mib(),
+                mem.commit_mib()
+            ));
+        }
+        match yt_core::run_probe_innertube(APP_VERSION, &mut emit) {
+            Ok(summary) => {
+                if let Some(mem) = platform::query_memory_stats() {
+                    emit(&format!(
+                        "memory_after working_set_mib={:.2} peak_working_set_mib={:.2} commit_mib={:.2}",
+                        mem.working_set_mib(),
+                        mem.peak_working_set_mib(),
+                        mem.commit_mib()
+                    ));
+                }
+                if summary.passed == 0 {
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => {
+                emit(&format!("error={e}"));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     logger.log(&format!("yutate version={APP_VERSION}"));
     logger.log(&format!(
         "flags warp={} max_feature_level_9_3={} probe_net={} play_file={} play_dash={} exit_after_ms={:?}",
@@ -317,6 +357,7 @@ mod tests {
             "--play-url=https://example.com/v.mp4",
             "--play-dash-json=C:\\temp\\dash.json",
             "--seek-after-ms=6000:30",
+            "--probe-innertube",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -331,6 +372,7 @@ mod tests {
             Some(PathBuf::from("C:\\temp\\dash.json"))
         );
         assert_eq!(cli.seek_after, Some((6000, 30.0)));
+        assert!(cli.probe_innertube);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }
