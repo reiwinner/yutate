@@ -75,10 +75,12 @@ jobs:
           $actual = (Get-FileHash yt.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if (-not $expected -or $expected -ne $actual) { throw "yt-dlp SHA256 mismatch: $expected vs $actual" }
           Expand-Archive yt.zip -DestinationPath yt-unpacked -Force
-          $exe = Get-ChildItem yt-unpacked -Recurse -Filter yt-dlp.exe | Select-Object -First 1
-          if (-not $exe) { throw "yt-dlp.exe not found in zip" }
+          $exe = Get-ChildItem yt-unpacked -Recurse -Include yt-dlp_x86.exe, yt-dlp.exe | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem yt-unpacked -Recurse | Select-Object -First 20 | Format-Table FullName; throw "yt-dlp exe not found in zip" }
           Copy-Item -Recurse -Force (Join-Path $exe.DirectoryName "*") dist/Yutate/tools/yt-dlp/
-          & dist/Yutate/tools/yt-dlp/yt-dlp.exe --version
+          $ytv = (& (Join-Path dist/Yutate/tools/yt-dlp $exe.Name) --version).Trim()
+          Write-Host "yt-dlp $ytv"
+          Set-Content -Encoding Ascii -NoNewline dist/Yutate/tools/yt-dlp/VERSION.txt $ytv
 
       - name: App-local UCRT for yt-dlp (R14, KB2999226 not required)
         shell: pwsh

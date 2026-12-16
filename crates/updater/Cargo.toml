@@ -4,3 +4,15 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+
+[dependencies]
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+# SHA-256 — тот же ring, что уже есть через rustls (D-009); новых C-зависимостей нет.
+ring = "0.17"
+# Распаковка yt-dlp_win_x86.zip: чистый Rust (flate2 на miniz_oxide).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+

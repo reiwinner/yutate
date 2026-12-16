@@ -1,7 +1,9 @@
 //! Консольные режимы для проверок агентами (без окна):
 //! - `--extract <id>` — видеодвижок: двухступенчатое извлечение, выбранные потоки, время (1.A1);
 //! - `--probe-yt [запрос]` — новый клиент InnerTube: поиск → видео → канал → плейлист → RSS (1.B2);
-//! - `--dump-innertube <папка>` — сохранить сырые ответы InnerTube как фикстуры для тестов.
+//! - `--dump-innertube <папка>` — сохранить сырые ответы InnerTube как фикстуры для тестов;
+//! - `--update-engine [--force]` — проверить и поставить свежий yt-dlp nightly (самотест, откат);
+//! - `--rollback-engine` — откатить yt-dlp на предыдущую версию.
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -21,6 +23,10 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "probe-yt"
     } else if pos("--dump-innertube").is_some() {
         "dump-innertube"
+    } else if pos("--update-engine").is_some() {
+        "update-engine"
+    } else if pos("--rollback-engine").is_some() {
+        "rollback-engine"
     } else {
         return None;
     };
@@ -39,6 +45,20 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
                 .unwrap_or_else(|| "кот".to_string());
             run_probe_yt(&q, app_version)
         }
+        "update-engine" => run_update_engine(pos("--force").is_some(), app_version),
+        "rollback-engine" => match engine_layout().rollback() {
+            Ok(a) => {
+                println!(
+                    "rollback ok=true version={} source={:?}",
+                    a.version, a.source
+                );
+                0
+            }
+            Err(e) => {
+                println!("rollback ok=false err={e}");
+                1
+            }
+        },
         _ => match value("--dump-innertube") {
             Some(dir) => run_dump(Path::new(&dir), app_version),
             None => 2,
@@ -61,14 +81,22 @@ fn local_data_dir() -> PathBuf {
         .join("Yutate")
 }
 
-/// Раскладка по умолчанию: `tools\yt-dlp\yt-dlp.exe` и `tools\qjs.exe` рядом с программой.
+/// Где лежит комплектный и скачанные yt-dlp.
+pub fn engine_layout() -> updater::EngineLayout {
+    updater::EngineLayout::new(
+        exe_dir().join("tools").join("yt-dlp"),
+        local_data_dir().join("engine").join("yt-dlp"),
+    )
+}
+
+/// Раскладка по умолчанию: активный yt-dlp (скачанный или комплектный) и `tools\qjs.exe`.
 pub fn default_extractor_config(ytdlp: Option<String>, qjs: Option<String>) -> ExtractorConfig {
     let tools = exe_dir().join("tools");
     let data = local_data_dir();
     ExtractorConfig::with_paths(
         ytdlp
             .map(PathBuf::from)
-            .unwrap_or_else(|| tools.join("yt-dlp").join("yt-dlp.exe")),
+            .unwrap_or_else(|| engine_layout().active().exe),
         qjs.map(PathBuf::from)
             .unwrap_or_else(|| tools.join("qjs.exe")),
         data.join("tmp"),
@@ -391,5 +419,44 @@ fn run_dump(dir: &Path, app_version: &str) -> i32 {
         0
     } else {
         1
+    }
+}
+
+fn run_update_engine(force: bool, app_version: &str) -> i32 {
+    let layout = engine_layout();
+    let before = layout.active();
+    println!(
+        "engine_before version={} source={:?} exe={}",
+        before.version,
+        before.source,
+        before.exe.display()
+    );
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("error={e}");
+            return 1;
+        }
+    };
+    let work = local_data_dir().join("tmp");
+    let t = Instant::now();
+    let res = runtime().block_on(layout.check_and_update(&http, force, move |exe| {
+        updater::self_test_version(exe, &work, std::time::Duration::from_secs(90))
+    }));
+    match res {
+        Ok(outcome) => {
+            let after = layout.active();
+            println!(
+                "update ok=true outcome={outcome:?} ms={} version={} source={:?}",
+                t.elapsed().as_millis(),
+                after.version,
+                after.source
+            );
+            0
+        }
+        Err(e) => {
+            println!("update ok=false ms={} err={e}", t.elapsed().as_millis());
+            1
+        }
     }
 }
