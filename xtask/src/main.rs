@@ -141,7 +141,9 @@ Commands:
       --max-feature-level=9_3  Pass --max-feature-level=9_3 (enabled by default)
       --no-max-feature-level   Disable default --max-feature-level=9_3
       --probe-net           Run headless --probe-net check (no window/screenshot)
-      --bench-scroll        Run hub inertial scroll FPS benchmark (--exit-after-ms 18000)
+      --bench-scroll        Run inertial scroll FPS benchmark (--exit-after-ms 18000)
+      --shell-selftest      Run 1.B1 shell self-test (input, nav, 200-tile grid, dev report ZIP)
+      --legacy-hub          Run Phase 0.8 60-tile hub prototype (for A/B comparison)
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
   ytdlp-probe [options]     Run Phase 0.3 yt-dlp + QuickJS probe over tests/videos.toml
@@ -268,6 +270,8 @@ fn main() -> ExitCode {
                     "--no-max-feature-level" => opts.max_feature_level_9_3 = false,
                     "--probe-net" => opts.probe_net = true,
                     "--bench-scroll" => opts.bench_scroll = true,
+                    "--shell-selftest" => opts.shell_selftest = true,
+                    "--legacy-hub" => opts.legacy_hub = true,
                     "--no-restore" => opts.no_restore = true,
                     "--gui" => opts.gui = true,
                     other => {

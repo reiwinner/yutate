@@ -1,19 +1,37 @@
-//! Лёгкое окно Win32 с отрисовкой Direct3D 11 + Direct2D + DirectWrite + DirectComposition.
+//! Лёгкое окно Win32 и оболочка Modern UI на Direct3D 11 + Direct2D + DirectWrite + DirectComposition.
 //! Все используемые Win32/COM API имеют минимальную целевую ОС не выше Windows 8.1.
 
 mod player_window;
 
-pub use player_window::{
-    run_player_window, PlayerCallbacks, PlayerHost, PlayerHudState, PlayerKey, PlayerWindowConfig,
-};
+pub mod graphics;
 pub mod hub;
+pub mod images;
+pub mod input;
+pub mod l10n;
+pub mod page;
 pub mod scroll;
+pub mod shell;
+pub mod types;
 pub mod wic;
+pub mod widgets;
 
+pub use graphics::{RenderContext, VideoSurfaceHost};
 pub use hub::{
     run_hub_window, HubDecodedTile, HubOverlayLabels, HubRunMetrics, HubSectionSpec, HubTileSpec,
     HubWindowConfig, MemorySnapshot, UiWakeHandle, TILE_THUMB_HEIGHT, TILE_THUMB_WIDTH,
 };
+pub use images::{
+    build_shared_http_client, normalize_avatar_url, youtube_thumb_url, ImageCache, ImageCacheStats,
+    ImageKey, DISK_CACHE_MAX_BYTES, MEMORY_CACHE_MAX_BYTES,
+};
+pub use input::{InputEvent, Key, Modifiers, PointerButton, PointerKind};
+pub use l10n::{strings, Lang, Strings};
+pub use page::{AppMessage, CommandAction, Page, PageContext, UiMessageSender};
+pub use player_window::{
+    run_player_window, PlayerCallbacks, PlayerHost, PlayerHudState, PlayerKey, PlayerWindowConfig,
+};
+pub use shell::{run_shell, ShellConfig, ShellMetrics};
+pub use types::{AccentColor, Color, Point, Rect, Size, TextAlign, TextStyle, Theme, ThemeMode};
 pub use wic::{DecodedBitmap, WicDecoder};
 
 use std::cell::RefCell;

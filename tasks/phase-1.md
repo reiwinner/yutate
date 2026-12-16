@@ -84,7 +84,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 Приёмка: в ВМ сценарий «результаты поиска → видео → перемотка → качество → полный экран → назад → другое видео» работает; снимки экрана в Handoff; память при 720p ≤ 250 МиБ.
 
 ### 1.B1. Оболочка приложения и базовые виджеты
-Статус: ready
+Статус: done
 Поток: Б. Сначала: `git worktree remove --force C:\agent-projects\youteight-b` (старая копия с t/0.8), затем `git worktree add C:\agent-projects\youteight-b -b t/1.b1-shell main`, скопировать `vm.local.toml`.
 Зачем: одно окно и одна графическая система для всех страниц; без неё A3 и B3 не на чем строить. **Приоритет — слить в main как можно раньше (цель — 17.12 днём).**
 Сделать:
@@ -98,6 +98,64 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Пустая главная-заглушка с полем поиска, чтобы было что показать.
 Не делать: InnerTube, плеер.
 Приёмка: в ВМ — окно на весь экран, навигация вперёд/назад по двум тестовым страницам, сетка из 200 плиток с реальными миниатюрами прокручивается, ввод текста работает, «Отчёт для разработчика» создаёт zip; на ноутбуке ≥ 50 к/с при прокрутке; память в простое ≤ 120 МиБ. Контракт `Page` описан в `docs/ARCHITECTURE.md` (кратко).
+
+**Handoff (1.B1, поток Б, ветка `t/1.b1-shell`, 2026-12-16):**
+- **Что сделано:**
+  - `crates/platform`: каталоги приложения и Рабочий стол (`paths.rs`, динамический `shell32.dll!SHGetKnownFolderPath` с откатом на `%USERPROFILE%\Desktop`), потокобезопасное логирование с ротацией 2 МиБ × 5 файлов и обязательной очисткой секретов `[redacted]` (`logging.rs`), хук паник и SEH с записью бэктрейса в лог и `.dmp`-мини-дампа через динамический `dbghelp.dll!MiniDumpWriteDump` (`crash.rs`), сбор системных сведений (`sysinfo.rs`: `RtlGetVersion` + реестр, UWF / `MsKeyboardFilter` / `AllowEdgeSwipe`, GPU/D3D, `ucrtbase.dll`, свободное место, версии `yutate`/`yt-dlp`/`qjs`), чистый Rust PKZIP-писатель с CRC-32 IEEE (`zip.rs`), «Отчёт для разработчика» (`report.rs`), `get_dpi_for_monitor` (динамический `shcore.dll!GetDpiForMonitor`) и сенсорная клавиатура `maybe_show_touch_keyboard` (Win10+ `ITipInvocation` COM / fallback `TabTip.exe` на 8.1 в режиме планшета).
+  - `crates/metro-ui`:
+    - единый графический стек (`graphics.rs`): `D3D11` (FL 9_3+, `BGRA_SUPPORT`, попытка `VIDEO_SUPPORT`, `ID3D10Multithread`, откат на WARP + `--warp`), `Direct2D 1.1`, `DirectWrite` (шкала Segoe UI из `DESIGN.md`), 4-слойное дерево `DirectComposition` (`bg` → `video` → `page_content` → прозрачный `ui_overlay`), обработка потери устройства (`DXGI_ERROR_DEVICE_REMOVED`/`RESET`, `D2DERR_RECREATE_TARGET`) с пересозданием и откатом на WARP, `VideoSurfaceHost` и безопасный `RenderContext`;
+    - контракт между потоками (`page.rs`, зафиксирован в `docs/ARCHITECTURE.md`): `Page`, `PageContext`, `AppMessage` (вкл. `Custom(Box<dyn Any + Send>)`), `UiMessageSender` (`channel` + `PostMessageW`), `CommandAction`;
+    - однооконная безрамочная оболочка Metro (`shell.rs`): развёртывание на `SPI_GETWORKAREA`, переключение полного экрана (`F11` / кнопка `□` / `ctx.set_fullscreen`), `WM_DPICHANGED`, стек страниц с кнопкой «←» / `Esc` / `Alt+←` / `XBUTTON1`, анимация входа 8.1 (авто-отключение на WARP и Basic Render Driver), баннер предупреждения UWF (R12), нижняя панель команд (правый клик или кнопка «…») с кнопкой «Отчёт для разработчика», фоновый `tokio` (2 потока);
+    - `ImageCache` (`images.rs`): построение `i.ytimg.com/vi/<id>/mqdefault.jpg|hqdefault.jpg` и `-rj` аватарок, общий `reqwest`+`rustls`/`ring`+`webpki-roots`, 6 загрузок + 2 MTA-потока WIC, ОЗУ LRU ≤ 40 МиБ, диск LRU ≤ 200 МиБ в `%LOCALAPPDATA%\Yutate\cache\images\`;
+    - локализация (`l10n.rs`, RU/EN/UK, все строки в таблицах) и базовые виджеты (`widgets/`): `Button`, `TextInput` (кириллица/Unicode, выделение, буфер обмена `Ctrl+A/C/X/V`, динамический `imm32.dll` для IME, `TabTip.exe`), `VideoTileData`, виртуализированный `HorizontalTileGrid` (пул ≤ 8 поверхностей `IDCompositionSurface` ≤ 4096 px + `LoadMore`), `VerticalList` (+ `draw_compact_video_row` для «Далее» в A3 и плейлистов в B3), `ProgressRing`, `StatusView`.
+  - `crates/app`: стартовая главная-заглушка `HomeStubPage` (поиск + 200 плиток с реальными миниатюрами и подгрузкой у края), вторая страница `DemoDetailPage` (`VerticalList` + `ProgressRing` + кнопка «Назад») и `DemoErrorPage` (`StatusView`); сохранены все флаги Фазы 0 (`--hello`, `--legacy-hub`, `--play-url`, `--play-dash-json`, `--probe-*`), добавлен `--shell-selftest`.
+  - `docs/ARCHITECTURE.md`: краткое описание контракта `Page` / `PageContext` / `VideoSurfaceHost` для потоков А и Б.
+- **Зависимости и системные DLL:**
+  - **0 новых внешних крейтов** (в `Cargo.lock` обновлены только внутренние связи workspace: `metro-ui` подключил уже имеющиеся `platform`, `tokio`, `reqwest`, `rustls`, `webpki-roots`, а `platform` — `windows-core`).
+  - **0 новых статических системных DLL:** `deps-check` (debug и release) **13/13 PASS** (`advapi32`, `bcrypt`, `d2d1`, `d3d11`, `dcomp`, `dwrite`, `kernel32`, `mfplat`, `ntdll`, `ole32`, `oleaut32`, `user32`, `ws2_32`). Дополнительные системные DLL (`shcore.dll`, `dbghelp.dll`, `shell32.dll`, `imm32.dll`) подгружаются только динамически через `LoadLibraryW`/`GetProcAddress` с запасным путём; белый список `xtask/allowed-dlls.txt` не изменялся.
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **3 741 696 Б (~3,57 МиБ)** (бюджет ≤ 15 МиБ).
+- **Оценка памяти новых структур (правило 4):**
+  - `ImageCache`: ОЗУ LRU строго ≤ **40 МиБ** (`Arc<DecodedBitmap>`, на 60 уникальных миниатюр ~10,1 МиБ), диск LRU ≤ **200 МиБ**, очередь декода `24` (≤ 24 МиБ пик при макс. 1 МиБ/файл, типично ~400 КБ).
+  - `HorizontalTileGrid`: пул ≤ **8** поверхностей `IDCompositionSurface` (`1180×466×4` ≈ 2,1 МиБ на 100% DPI → **≤ 16,8 МиБ** фиксировано для 200–2000+ плиток).
+  - GPU-кэш битмапов `RenderContext`: ≤ **64** `ID2D1Bitmap1` (~12–16 МиБ), сбрасывается при потере устройства.
+- **Как проверено (команды и цифры):**
+  - `cargo xtask check`: PASS (`fmt`, `clippy -D warnings`, **48/48 юнит-тестов** включая `platform` 9/9 и `metro-ui` 13/13, сборка `i686-win7-windows-msvc` + `deps-check` 13/13).
+  - `cargo xtask build --release` + `cargo xtask deps-check --release`: PASS (3,57 МиБ, 13/13 DLL).
+  - **Стенд C (ноутбук, `i686-win7` release, 1920×1032 рабочая область):**
+    - Простой (`Hardware 9_3`, 5 с): WS **61,21 МиБ** (пик **61,30 МиБ**, бюджет ≤ 120 МиБ ✅), 48/48 миниатюр загружены, 0 ошибок декода.
+    - Прокрутка 200 плиток (`Hardware 9_3`, `--bench-scroll`): **60,34 к/с** (`min_1s = 59,88`, `p95 = 17,55 мс`, `avg_draw_ms = 0,12 мс`), WS **63,01 МиБ** ✅ (критерий ≥ 50 к/с).
+    - Прокрутка 200 плиток (`WARP 9_3`, `--warp --bench-scroll`): **60,14 к/с** (`min_1s = 59,95`, `p95 = 17,42 мс`, `avg_draw_ms = 0,12 мс`), WS **98,26 МиБ** (пик 101,44 МиБ) ✅.
+    - `--shell-selftest`: **PASS** (ввод `"Космос 720p"`, навигация вперёд/назад глубина 2, прокрутка 200 плиток в пуле из 8 чанков, ZIP-отчёт создан на Рабочем столе и проверен через `.NET System.IO.Compression.ZipFile`).
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry Enterprise x86, 1366×768, `client=1366x728`, снимок «чистая Industry x86» не менялся):**
+    - `--shell-selftest` (default `9_3`): **PASS** (`selftest_input=ok text="Космос 720p"`, `selftest_nav_forward_back=ok depth_peak=2`, `selftest_report=ok` — архив `Yutate-report-20261216-043816.zip` создан на Рабочем столе ВМ, выгружен в `target/vm-run/vm-dev-report.zip` и проверен через `.NET ZipFile`, содержит корректные `ProductName: Windows Embedded 8.1 Industry Enterprise`, `Version: 6.3.9600`, `UWF enabled: false`, `ucrtbase.dll: true`; `tiles=200 resident_chunks=7`, WS **62,72 МиБ**, пик **66,63 МиБ**, **10,47 к/с**).
+    - Простой (`default 9_3`): WS **41,65 МиБ** (пик **43,75 МиБ**, Commit **11,78 МиБ** ✅, бюджет ≤ 120 МиБ).
+    - Прокрутка 200 плиток (`--warp --bench-scroll`): **9,94 к/с** (`avg_draw_ms = 0,70 мс`, `avg_present_ms = 99,32 мс`), WS **52,73 МиБ** (пик **58,58 МиБ**).
+    - Контрольный замер прототипа 0.8 (`--legacy-hub --warp --bench-scroll` в той же ВМ): **9,57 к/с** (`avg_draw_ms = 0,25 мс`, `avg_present_ms = 104,54 мс`).
+    - **Проверка `VBox.log` по Hyper-V:** в `C:\Users\user\VirtualBox VMs\test-myt\Logs\VBox.log` **всё ещё присутствует** строка `00:00:00.538182 HM: HMR3Init: Attempting fall back to NEM: AMD-V is not available` и `00:00:00.595782 NEM: WHvCapabilityCodeHypervisorPresent is TRUE`. Гипервизор Windows (вероятно, VBS / Целостность памяти / `hypervisorlaunchtype`) ещё активен на хосте, поэтому DWM в ВМ по-прежнему упирается в ~10 к/с при собственном времени кадра приложения 0,70 мс.
+  - **Снимки экрана ВМ (проверены визуально):**
+    - `target/vm-run/screenshot-default-9_3.png` (главная-заглушка в покое, безрамочное окно 1366×728, поиск, 200 плиток с миниатюрами, индикатор прокрутки);
+    - `target/vm-run/screenshot-selftest-default-9_3-detail.png` (вторая страница: круглая кнопка «←», «Поиск: Космос 720p», `ProgressRing`, `VerticalList` с миниатюрами, toast об отчёте);
+    - `target/vm-run/screenshot-bench-warp-9_3.png` (прокрутка 200 плиток на WARP `9_3` без артефактов);
+    - `target/vm-run/screenshot-selftest-default-9_3.png` (возврат на главную после навигации с прокруткой; виден сканлайн-разрыв на `y=494` от несинхронного захвата `VBoxManage screenshotpng` поверх 100-мс блита `dwm.exe` в режиме NEM).
+- **Принятые автономные решения (владелец спит):**
+  - Логгер и PKZIP-писатель (STORE + CRC-32 IEEE) написаны на чистом Rust в `platform` без добавления новых крейтов в `Cargo.lock` — гарантирует 0 новых DLL и минимальный размер `.exe`.
+  - Таблицы `l10n` перенесены в `metro-ui` (с реэкспортом в `crates/app/src/l10n.rs`), чтобы виджеты оболочки и все будущие страницы (A3/B3) получали строки через `ctx.strings()`.
+  - `reduced_motion` автоматически включается не только при `--warp`, но и при `Microsoft Basic Render Driver`.
+  - В `xtask vm-run` добавлены флаги `--shell-selftest` и `--legacy-hub` (обратная совместимость сохранена).
+- **Что не сделано / ограничения:**
+  - Реальная проверка сенсорной клавиатуры `TabTip.exe` в режиме планшета (нет сенсорного экрана на стенде C; логика `SM_CONVERTIBLESLATEMODE == 0 && NID_INTEGRATED_TOUCH` реализована по MSDN).
+  - Замер на E6530 с GPU `9_3` (стенд B ещё не готов).
+- **Предложения к плану / оркестратору:**
+  - Потоку А в 1.A3 опираться на `docs/ARCHITECTURE.md` (`Page`, `PageContext::d3d_device()`, `PageContext::video_host()`, `PageContext::message_sender()`, `PageContext::schedule_timer()`).
+  - Владельцу для отключения NEM в VirtualBox дополнительно проверить VBS / «Целостность памяти» (`bcdedit /set hypervisorlaunchtype off` + перезагрузка).
+- **Bundle для оркестратора:** `C:\agent-projects\youteight-b\target\b1.bundle` (`git bundle create target\b1.bundle main..t/1.b1-shell`).
+
+**Ревью (оркестратор, 2026-12-16): принято, слито в main.**
+- Контракт `Page`/`PageContext`/`VideoSurfaceHost` и `docs/ARCHITECTURE.md` — основа для 1.A3 и 1.B3.
+- 0 новых крейтов, 13 системных DLL; `shcore`/`dbghelp`/`shell32`/`imm32` — только динамически с запасным путём. Память в ВМ 42 МиБ в простое, 63 МиБ при прокрутке; на ноутбуке 60 к/с на WARP и 9_3.
+- Свой PKZIP-писатель в `platform` (STORE) — принят; распаковку yt-dlp делает `updater` через крейт `zip` (D-025).
+- На будущее: `ImageCache` строит URL миниатюр сам — в B3 перейти на `yt_core::thumbs`, чтобы правило было в одном месте; HTTP-клиент — общий из `yt_core::net`.
+- Hyper-V на ноутбуке всё ещё активен (NEM в `VBox.log`) — нужно выключить VBS / «Целостность памяти»; до этого к/с в ВМ не показательны.
 
 ### 1.B2. Клиент данных YouTube (`yt-core`)
 Статус: review (сделал оркестратор: `yt-core::innertube` + модели + `thumbs`, 31 юнит-тест; живая проверка — `yutate --probe-yt`, фикстуры — `yutate --dump-innertube <папка>`; ждёт прогона на ноутбуке/в ВМ — из облака YouTube недоступен)

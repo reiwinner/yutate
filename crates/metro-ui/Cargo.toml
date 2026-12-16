@@ -6,6 +6,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+platform = { path = "../platform" }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+tokio = { workspace = true }
+webpki-roots = { workspace = true }
 windows = { workspace = true, features = [
     "Foundation_Numerics",
     "Win32_Foundation",
@@ -21,7 +26,9 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_Pointer",
     "Win32_UI_WindowsAndMessaging",
