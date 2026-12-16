@@ -1,6 +1,9 @@
 # Локальные секреты и данные стендов
 vm.local.toml
 *.local.toml
+*.local.json
+oauth*.json
+client_secret*.json
 
 # Артефакты сборки Rust и временные файлы
 /target
