@@ -104,22 +104,29 @@ pub fn find_channel_id(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Первый токен продолжения (`continuationCommand.token`).
+/// Первый токен продолжения ленты (внутри `continuationItemRenderer` / `continuationItemViewModel`
+/// или устаревшего `nextContinuationData` — так пропускаются чипы фильтров/сортировки с их `continuationCommand`).
 pub fn find_continuation(v: &Value) -> Option<String> {
-    let mut cmds = Vec::new();
-    collect_key(v, "continuationCommand", &mut cmds);
-    cmds.into_iter()
-        .find_map(|c| c.get("token").and_then(Value::as_str))
+    let mut items = Vec::new();
+    collect_key(v, "continuationItemRenderer", &mut items);
+    collect_key(v, "continuationItemViewModel", &mut items);
+    for item in items {
+        let mut cmds = Vec::new();
+        collect_key(item, "continuationCommand", &mut cmds);
+        if let Some(tok) = cmds
+            .into_iter()
+            .find_map(|c| c.get("token").and_then(Value::as_str))
+        {
+            return Some(tok.to_owned());
+        }
+    }
+    // Старый формат: nextContinuationData.continuation
+    let mut legacy = Vec::new();
+    collect_key(v, "nextContinuationData", &mut legacy);
+    legacy
+        .into_iter()
+        .find_map(|c| c.get("continuation").and_then(Value::as_str))
         .map(str::to_owned)
-        .or_else(|| {
-            // Старый формат: nextContinuationData.continuation
-            let mut legacy = Vec::new();
-            collect_key(v, "nextContinuationData", &mut legacy);
-            legacy
-                .into_iter()
-                .find_map(|c| c.get("continuation").and_then(Value::as_str))
-                .map(str::to_owned)
-        })
 }
 
 /// Похоже ли на длительность вида `3:33` / `1:02:03`.

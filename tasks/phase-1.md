@@ -172,7 +172,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 Приёмка: `yutate.exe --probe-innertube` переведён на новый клиент и проходит в ВМ; тесты на фикстурах зелёные.
 
 ### 1.B3. Страницы: главная, поиск, канал, история
-Статус: ready (после B1 и B2)
+Статус: review
 Поток: Б. Ветка `t/1.b3-pages` от main (после слияния B1 и B2).
 Сделать:
 - **Главная (хаб):** крупное поле поиска; секция «Недавно просмотренные» (локальная история); секция-подсказка «Найдите что-нибудь» при пустой истории.
@@ -183,6 +183,65 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Состояние лент и подсказок готово у оркестратора: `yt_core::feed::FeedState` (первая страница / подгрузка / конец / пусто / ошибка первой страницы / ошибка подгрузки, отбрасывание устаревших ответов, предел 2000) и `yt_core::feed::Debouncer` (подсказки через 300 мс паузы).
 - Данные: `crate::services` (`Search`, `Suggest`, `Channel`, `Playlist`, `More` + `take_reply`); плитки — `services::video_tiles(..)` (миниатюры JPEG из `yt_core::thumbs`); главная в `on_enter` вызывает `services::maybe_update_engine(ctx, false)`. Тексты ошибок — `ctx.strings().error_text(..)`. Демо-страницы 1.B1 (`DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток) оставить только за флагом `--shell-selftest`.
 Приёмка: в ВМ сценарий «главная → поиск → результаты → канал → плейлист → назад → назад» работает плавно, без зависаний UI; снимки экрана в Handoff.
+
+**Handoff (1.B2 живая проверка + 1.B3, поток Б, ветка `t/1.b3-pages`, 2026-12-16):**
+- **Живая проверка 1.B2 и исправления `yt-core`:**
+  - Прогон `yutate --probe-yt "космос"` на ноутбуке сразу выявил реальную проблему кодировки подсказок: без `&ie=utf-8&oe=utf-8` для `hl=ru`/`hl=uk` YouTube отдаёт `charset=windows-1251`, что ломало `serde_json` (`invalid unicode code point`). Исправлено в `yt-core::innertube::InnerTubeClient::suggest`.
+  - Дополнительно по живым дампам (`yutate --dump-innertube target\innertube-dump`) и визуальной проверке исправлены 4 крайних случая в `yt-core`:
+    1. `json_util::find_continuation`: ищет токены продолжения внутри `continuationItemRenderer` / `continuationItemViewModel` (и устаревшего `nextContinuationData`), не подхватывая `continuationCommand` из чипов фильтров/сортировки (`chipCloudRenderer`, `chipBarViewModel`).
+    2. `innertube::InnerTubeClient::continuation`: если эндпоинт вернул HTTP 200 с пустым телом (хвостовой токен плейлиста YouTube), возвращает `Ok(Page::default())` вместо `Err(Http(400))`, чтобы `FeedState` корректно переходил в `FeedStatus::End`.
+    3. `innertube::parse::parse_channel_page`: подставляет имя канала из шапки в карточки плейлистов (`lockupViewModel` отдаёт строку «Плейлист» вместо имени канала).
+    4. `innertube::parse::parse_playlist_page`: извлекает автора из `avatarStackViewModel.text` в `pageHeaderViewModel` (иначе в современных плейлистах автором оказывалось слово «Плейлист») и заполняет имя канала у видео плейлиста.
+  - В `cli_tools.rs` (`--probe-yt`) при выборе плейлиста с канала предпочтение отдаётся не-Shorts плейлисту (т.к. `shortsLockupViewModel` намеренно пропускаются в Фазе 1).
+  - Сохранены 5 обезличенных фикстур в `crates/yt-core/tests/fixtures/innertube/` (убраны `responseContext`, `trackingParams`, `clickTrackingParams`, `visitorData`, служебные блоки; все ≤ 300 КиБ): `search.json` (120,6 КиБ), `next.json` (218,3 КиБ), `channel_videos.json` (166,9 КиБ), `channel_playlists.json` (108,1 КиБ), `playlist.json` (169,4 КиБ). Добавлены 6 интеграционных тестов в `crates/yt-core/tests/innertube_fixtures.rs` + юнит-тест `playlist_page_header_view_model_extracts_avatar_stack_owner` в `parse.rs`.
+- **Что сделано по 1.B3:**
+  - `crates/app/src/pages/`:
+    - `search_bar.rs` (`SearchBar`): поле поиска + кнопка «Найти» + живые подсказки через `yt_core::feed::Debouncer::new(300)` и `DataRequest::Suggest`, таймер опроса запускается только пока `debouncer.is_waiting()`, выпадающий список до 8 подсказок поверх сетки (`ui_overlay_visual`), навигация стрелками/Enter/Esc/кликом, горячие клавиши `Ctrl+F` и `/`.
+    - `home.rs` (`HomePage`): главная страница по умолчанию — крупная строка поиска, секция «Недавно просмотренные» (`services::history()` + `services::history_tile` с полоской прогресса `entry.progress()`), экран-подсказка «Найдите что-нибудь» при пустой истории, кнопка «Очистить историю» в панели команд; в `on_enter` вызывается `services::maybe_update_engine(ctx, false)` (в обычном режиме) и обновляется история при возврате.
+    - `search.rs` (`SearchPage`): результаты поиска через `FeedState<Item>` и `services::video_tiles`, горизонтальная виртуализированная сетка с подгрузкой (`DataRequest::More`), полоска карточек каналов при наличии в выдаче, экраны пустого результата / ошибки первой страницы (`StatusView` с `ctx.strings().error_text(key)`) и неблокирующая кнопка «Повторить» при ошибке подгрузки (`FailedMore`).
+    - `channel.rs` (`ChannelPage`): шапка канала (аватар `-rj` JPEG через `ImageCache` с фоллбэком-монограммой, название, `@handle · подписчики · видео`), вкладки-pivot «Видео» (горизонтальная сетка в 2 ряда на 1366×768) и «Плейлисты» (вертикальный список с миниатюрами из `yt_core::thumbs::video_thumb` и бейджем числа видео), независимые `FeedState<Item>` с ленивой загрузкой и подгрузкой.
+    - `playlist.rs` (`PlaylistPage`): шапка с кликабельной кнопкой перехода на канал автора и числом видео, вертикальный список (`VerticalList` + `draw_compact_video_row`), `FeedState<Item>` с подгрузкой и экранами пустого состояния/ошибки.
+    - `video_stub.rs` (`VideoStubPage`): временная страница до готовности 1.A3 — записывает просмотр в историю (`services::record_view`), показывает постер `hqdefault.jpg`, кнопку «Открыть канал», описание и колонку «Далее» (`DataRequest::Video`).
+  - `crates/metro-ui` (строго аддитивно, контракт `Page`/`PageContext`/`VideoSurfaceHost` не сломан):
+    - `VideoTileData::progress: Option<f32>` + `with_progress` и отрисовка полоски прогресса на миниатюрах в `draw_tile_retained` и `draw_compact_video_row` (бейдж длительности сдвигается вверх);
+    - `HorizontalTileGrid::hide(ctx)` для чистого скрытия retained-визуалов при переключении вкладок/новом поиске, скрытие неиспользуемых чанков и полосы прокрутки при `max_offset <= 1.0`, порог `LoadMore` (`offset_x > 40.0 && offset_x >= max_off - 0.9 * width`, чтобы не грузить лишние страницы до начала прокрутки);
+    - `VerticalList::set_loading_more` / `set_has_more`;
+    - локализация всех новых строк на RU / EN / UK в `crates/metro-ui/src/l10n.rs`.
+  - `crates/app/src/main.rs` и `xtask/src/vm_run.rs`:
+    - По умолчанию запускается реальная `HomePage`; демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток) выведены из обычного запуска и доступны только за `--shell-selftest-demo` / `--bench-scroll`.
+    - Флаг `--shell-selftest` обновлён на сквозной живой сценарий 1.B3 («главная → подсказки → поиск → результаты → подгрузка → видео(история) → канал (видео + плейлисты) → плейлист → назад → назад → главная с историей»); `vm-run` очищает старый хостовый лог перед `copyfrom` и автоматически снимает скриншоты на каждом этапе `selftest_stage=...`.
+- **Зависимости и системные DLL:**
+  - **0 новых внешних крейтов**, `Cargo.lock` не менялся.
+  - **0 новых системных DLL:** `deps-check` (debug и release) **13/13 PASS** (`advapi32`, `bcrypt`, `d2d1`, `d3d11`, `dcomp`, `dwrite`, `kernel32`, `mfplat`, `ntdll`, `ole32`, `oleaut32`, `user32`, `ws2_32`).
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **4 362 240 Б (~4,16 МиБ)**.
+- **Оценка памяти новых структур (правило 4):**
+  - `FeedState<Item>`: явный предел `max_items = 2000` (типично 20–80 `Item` ≈ 15–50 КиБ на страницу).
+  - `SearchBar`: до 8 строк подсказок (≤ 1 КиБ).
+  - `History`: жёсткий предел 200 записей (≤ 60 КиБ), на главной в `HorizontalTileGrid` отображается до `RECENT_LIMIT = 60` плиток.
+  - Графические пулы прежние (`ImageCache` ≤ 40 МиБ ОЗУ / 200 МиБ диск, `HorizontalTileGrid` ≤ 8 чанков ~16,8 МиБ, GPU-кэш битмапов ≤ 64).
+- **Как проверено (команды и цифры):**
+  - `cargo xtask check`: **PASS** (`fmt`, `clippy --workspace --all-targets -- -D warnings`, **113/113 тестов** — включая 43 юнит-теста `yt-core` + 6 тестов на живых фикстурах, 14 `app`, 23 `metro-ui`, 9 `platform`, 7 `media`, 4 `updater`, 7 `xtask`, сборка `i686-win7-windows-msvc` + `deps-check` 13/13).
+  - **Живая проверка 1.B2 (`--probe-yt "космос"`):**
+    - Ноутбук: **8/8 PASS (`failed=0`)** — `search` 866 мс (20 видео), `search_more` 678 мс (19), `suggest` 280 мс (14, `"космос"`), `video` 514 мс (20 похожих), `channel_videos` 237 мс (30), `channel_playlists` 139 мс (6), `playlist` 217 мс (40), `rss` 252 мс (15); WS **19,63 МиБ**, пик **24,82 МиБ**.
+    - ВМ `test-myt` (Windows Embedded 8.1 Industry x86): **8/8 PASS (`failed=0`)** — `search` 927 мс (20), `search_more` 944 мс (20), `suggest` 223 мс (14, `"космос"`), `video` 503 мс (20), `channel_videos` 216 мс (30), `channel_playlists` 113 мс (9), `playlist` 167 мс (14), `rss` 44 мс (15); WS **7,76 МиБ**, пик **13,88 МиБ**.
+  - **Стенд C (ноутбук, release `9_3`, `--shell-selftest`):** **PASS** (`suggest=8`, `search=56`, `load_more=71`, `ch_videos=60`, `ch_playlists=9`, `playlist=14`, `history=1`), WS **80,09 МиБ** (пик **81,06 МиБ**), `image_cache=139` (`decode_failures=0`), `avg_fps=113,45`, `avg_draw_ms=0,07 мс`.
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry x86, 1366×768, `client=1366x728`, снимок «чистая Industry x86» не менялся):**
+    - `VBox.log`: подтверждён **`HM: HMR3Init: AMD-V w/ nested paging`** (без отката в NEM).
+    - `cargo xtask vm-run --release --shell-selftest`: **PASS** (`suggest=8`, `search=20`, `load_more=39`, `ch_videos=30`, `ch_playlists=6`, `playlist=40`, `history=1`, `resident_chunks=5`, `scroll_x=3993.6`), первый кадр WS **20,86 МиБ**, финал WS **57,96 МиБ** (пик **69,77 МиБ**, Commit **28,61 МиБ**), `image_cache=88` (13,01 МиБ, `decode_failures=0`), **`avg_fps=52,34` к/с** (`max_fps_1s=69,96`, `p95=29,86 мс`, `avg_draw_ms=0,15 мс`, `avg_present_ms=13,99 мс`).
+    - Контрольный замер прокрутки 200 плиток (`cargo xtask vm-run --release --bench-scroll --no-restore`): **`avg_fps=57,47` к/с** (`min_1s=35,07`, `max_1s=64,14`, `avg_draw_ms=0,13 мс`, `avg_present_ms=17,12 мс`), WS **54,54 МиБ** (пик **58,14 МиБ**).
+    - **Снимки экрана ВМ (все 7 проверены визуально, лежат в `target/vm-run/`):**
+      - `screenshot-selftest-default-9_3-home_empty.png` — главная без истории («Найдите что-нибудь»);
+      - `screenshot-selftest-default-9_3-suggest.png` — выпадающий список русских подсказок поверх главной;
+      - `screenshot-selftest-default-9_3-search_results.png` — результаты поиска «космос» (2 ряда плиток);
+      - `screenshot-selftest-default-9_3-channel_videos.png` — канал с аватаром, подписчиками и 2 рядами видео;
+      - `screenshot-selftest-default-9_3-channel_playlists.png` — вкладка «Плейлисты» с миниатюрами и бейджами;
+      - `screenshot-selftest-default-9_3-playlist.png` — страница плейлиста (кнопка канала автора + список видео);
+      - `screenshot-selftest-default-9_3-home_history.png` — возврат на главную, секция «Недавно просмотренные» с полоской прогресса 40%.
+- **Что не сделано / предложения к плану:**
+  - `VideoStubPage` — временная заглушка до слияния 1.A3 (заменить 4 места вызова `VideoStubPage::new` в `home.rs`, `search.rs`, `channel.rs`, `playlist.rs` на реальную страницу видео из 1.A3).
+  - Из ревью 1.B1: `ImageCache` в `metro-ui` по-прежнему имеет собственную копию `build_shared_http_client`/`youtube_thumb_url` (т.к. `metro-ui` не зависит от `yt-core`), однако все реальные страницы 1.B3 строят URL миниатюр и аватарок исключительно через `services` / `yt_core::thumbs`. Если оркестратор решит объединить создание `reqwest::Client`, можно передать готовый `Client` из `yt_core::net::build_http_client` в `ShellConfig` (после слияния A3).
+  - Старый флаг `--probe-innertube` (`yt_core::probe`) не трогал (правило 10), проверка нового клиента идёт через `--probe-yt`.
+- **Bundle для оркестратора:** `C:\agent-projects\youteight-b\target\b3.bundle` (`git bundle create target\b3.bundle origin/main..t/1.b3-pages`).
 
 ### 1.C1. Упаковка и релиз-кандидат
 Статус: in-progress (готово: `.github/workflows/release.yml` — сборка, qjs, yt-dlp nightly с SHA256, app-local UCRT, zip, публикация по тегу; `docs/release/README-ru.txt`. Осталось: прогон на чистой ВМ, сверить README с реальным интерфейсом)

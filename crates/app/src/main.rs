@@ -5,6 +5,7 @@ mod cli_tools;
 mod hub_demo;
 mod l10n;
 mod net_probe;
+mod pages;
 mod player_dash;
 mod player_file;
 mod services;
@@ -17,8 +18,9 @@ use std::sync::mpsc;
 
 use metro_ui::{
     run_hello_window, run_hub_window, run_shell, AccentColor, HelloWindowConfig, HubOverlayLabels,
-    HubWindowConfig, MemorySnapshot, ShellConfig, ThemeMode, UiWakeHandle,
+    HubWindowConfig, MemorySnapshot, Page, ShellConfig, ThemeMode, UiWakeHandle,
 };
+use pages::{HomePage, LiveSelftest};
 use player_dash::DashPlayerArgs;
 use player_file::FilePlayerArgs;
 use shell_pages::{HomeStubOptions, HomeStubPage};
@@ -42,6 +44,7 @@ struct CliArgs {
     legacy_hub: bool,
     bench_scroll: bool,
     shell_selftest: bool,
+    shell_selftest_demo: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -97,6 +100,7 @@ impl CliArgs {
                 "--legacy-hub" => args.legacy_hub = true,
                 "--bench-scroll" => args.bench_scroll = true,
                 "--shell-selftest" => args.shell_selftest = true,
+                "--shell-selftest-demo" => args.shell_selftest_demo = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -476,7 +480,9 @@ fn main() {
         return;
     }
 
-    // Основной режим (Фаза 1, 1.B1): однооконная оболочка Modern UI + стартовая главная-заглушка.
+    // Основной режим (Фаза 1, 1.B3): однооконная оболочка Modern UI + реальные страницы YouTube.
+    // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)
+    // доступны только за `--shell-selftest-demo` или `--bench-scroll`.
     let shell_config = ShellConfig {
         app_version: APP_VERSION.to_string(),
         lang: l10n::Lang::Ru,
@@ -488,13 +494,18 @@ fn main() {
         exit_after_ms: cli.exit_after_ms,
         query_memory: query_memory_snapshot,
     };
-    let initial_page = Box::new(HomeStubPage::new(
-        s,
-        HomeStubOptions {
-            bench_scroll: cli.bench_scroll,
-            shell_selftest: cli.shell_selftest,
-        },
-    ));
+    let initial_page: Box<dyn Page> = if cli.shell_selftest_demo || cli.bench_scroll {
+        Box::new(HomeStubPage::new(
+            s,
+            HomeStubOptions {
+                bench_scroll: cli.bench_scroll,
+                shell_selftest: cli.shell_selftest_demo,
+            },
+        ))
+    } else {
+        let selftest = cli.shell_selftest.then(LiveSelftest::new);
+        Box::new(HomePage::new(s, selftest))
+    };
 
     let result = run_shell(shell_config, initial_page, |first| {
         platform::logging::info(&format!(
@@ -575,6 +586,7 @@ mod tests {
             "--legacy-hub",
             "--bench-scroll",
             "--shell-selftest",
+            "--shell-selftest-demo",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -594,6 +606,7 @@ mod tests {
         assert!(cli.legacy_hub);
         assert!(cli.bench_scroll);
         assert!(cli.shell_selftest);
+        assert!(cli.shell_selftest_demo);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }

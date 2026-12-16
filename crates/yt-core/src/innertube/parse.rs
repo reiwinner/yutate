@@ -483,12 +483,22 @@ pub fn parse_channel_header(root: &Value) -> ChannelHeader {
 pub fn parse_channel_page(root: &Value) -> ChannelPage {
     let header = parse_channel_header(root);
     let mut items = parse_feed(root.get("contents").unwrap_or(root));
-    // На странице канала у видео нет строки канала — подставляем из шапки.
+    // На странице канала у видео и плейлистов в lockupViewModel нет имени канала — подставляем из шапки.
     for item in &mut items.items {
-        if let Item::Video(v) = item {
-            if v.channel.id.is_empty() {
-                v.channel = header.channel.clone();
+        match item {
+            Item::Video(v) => {
+                if v.channel.id.is_empty() {
+                    v.channel = header.channel.clone();
+                } else if v.channel.name.is_empty() && v.channel.id == header.channel.id {
+                    v.channel.name = header.channel.name.clone();
+                }
             }
+            Item::Playlist(p) => {
+                if p.channel.id.is_empty() || p.channel.id == header.channel.id {
+                    p.channel = header.channel.clone();
+                }
+            }
+            Item::Channel(_) => {}
         }
     }
     ChannelPage { header, items }
@@ -506,6 +516,7 @@ pub fn parse_playlist_page(playlist_id: &str, root: &Value) -> PlaylistPage {
         .unwrap_or(&Value::Null);
 
     let mut parts: Vec<String> = Vec::new();
+    let mut avatar_stack_owner: Option<String> = None;
     if let Some(rows) = phv
         .pointer("/metadata/contentMetadataViewModel/metadataRows")
         .and_then(Value::as_array)
@@ -513,6 +524,12 @@ pub fn parse_playlist_page(playlist_id: &str, root: &Value) -> PlaylistPage {
         for row in rows {
             if let Some(ps) = row.get("metadataParts").and_then(Value::as_array) {
                 for p in ps {
+                    if avatar_stack_owner.is_none() {
+                        let owner = text_at(p, "/avatarStack/avatarStackViewModel/text");
+                        if !owner.trim().is_empty() {
+                            avatar_stack_owner = Some(owner);
+                        }
+                    }
                     let t = text_at(p, "/text");
                     if !t.trim().is_empty() {
                         parts.push(t);
@@ -522,6 +539,7 @@ pub fn parse_playlist_page(playlist_id: &str, root: &Value) -> PlaylistPage {
         }
     }
     let channel_name = first_text(legacy, &["/ownerText"])
+        .or(avatar_stack_owner)
         .or_else(|| parts.first().cloned())
         .unwrap_or_default();
     let video_count_text = first_text(legacy, &["/numVideosText"])
@@ -540,6 +558,17 @@ pub fn parse_playlist_page(playlist_id: &str, root: &Value) -> PlaylistPage {
 
     let mut items = parse_feed(root.get("contents").unwrap_or(root));
     items.items.retain(|i| matches!(i, Item::Video(_)));
+    for item in &mut items.items {
+        if let Item::Video(v) = item {
+            if v.channel.name.is_empty() && (v.channel.id.is_empty() || v.channel.id == channel_id)
+            {
+                if v.channel.id.is_empty() {
+                    v.channel.id = channel_id.clone();
+                }
+                v.channel.name = channel_name.clone();
+            }
+        }
+    }
     PlaylistPage {
         id: playlist_id.to_string(),
         title: first_text(meta, &["/title"])
@@ -798,6 +827,31 @@ mod tests {
             card.channel.name, "Veritasium",
             "channel filled from header"
         );
+    }
+
+    #[test]
+    fn playlist_page_header_view_model_extracts_avatar_stack_owner() {
+        let v = json!({
+            "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+                "title": {"dynamicTextViewModel": {"text": {"content": "Земля"}}},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                    {"metadataParts": [{"avatarStack": {"avatarStackViewModel": {
+                        "text": {"content": "KOSMO"},
+                        "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UChfeK9NHpgHrO-4384Q9NjQ"}}}}}
+                    }}}]},
+                    {"metadataParts": [
+                        {"text": {"content": "Плейлист"}},
+                        {"text": {"content": "14 видео"}}
+                    ]}
+                ]}}
+            }}}},
+            "contents": {}
+        });
+        let pl = parse_playlist_page("PL123", &v);
+        assert_eq!(pl.title, "Земля");
+        assert_eq!(pl.channel.name, "KOSMO");
+        assert_eq!(pl.channel.id, "UChfeK9NHpgHrO-4384Q9NjQ");
+        assert_eq!(pl.video_count_text, "14 видео");
     }
 
     #[test]
