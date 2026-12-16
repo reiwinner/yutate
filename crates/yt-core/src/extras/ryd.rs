@@ -20,7 +20,7 @@ impl Votes {
     /// Доля лайков 0..1 для полоски под кнопками; `None`, если голосов нет.
     pub fn like_ratio(&self) -> Option<f32> {
         let total = self.likes + self.dislikes;
-        (total > 0).then(|| self.likes as f32 / total as f32)
+        (total > 0).then_some(self.likes as f32 / total.max(1) as f32)
     }
 }
 
