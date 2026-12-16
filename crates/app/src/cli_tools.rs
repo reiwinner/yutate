@@ -9,7 +9,10 @@
 //! - `--logout` — выйти и отозвать токены;
 //! - `--extras-test [id видео]` — SponsorBlock, DeArrow, Return YouTube Dislike для одного видео;
 //! - `--app-update [--prerelease] [--apply]` — проверить релизы GitHub, скачать и подготовить
-//!   обновление клиента; с `--apply` — заменить файлы (без перезапуска).
+//!   обновление клиента; с `--apply` — заменить файлы (без перезапуска);
+//! - `--import-cookies <cookies.txt>` — вход через cookies (под DPAPI);
+//! - `--cookies-test` — главная, «Смотреть позже» и история YouTube от имени аккаунта;
+//! - `--forget-cookies` — забыть cookies.
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -43,6 +46,12 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "extras-test"
     } else if pos("--app-update").is_some() {
         "app-update"
+    } else if pos("--import-cookies").is_some() {
+        "import-cookies"
+    } else if pos("--cookies-test").is_some() {
+        "cookies-test"
+    } else if pos("--forget-cookies").is_some() {
+        "forget-cookies"
     } else {
         return None;
     };
@@ -81,6 +90,18 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
             app_version,
         ),
         "logout" => run_logout(app_version),
+        "import-cookies" => run_import_cookies(value("--import-cookies")),
+        "cookies-test" => run_cookies_test(app_version),
+        "forget-cookies" => match crate::account::forget_cookies() {
+            Ok(()) => {
+                println!("cookies forgotten=true");
+                0
+            }
+            Err(e) => {
+                println!("cookies forgotten=false err={e}");
+                1
+            }
+        },
         "app-update" => run_app_update(
             pos("--prerelease").is_some(),
             pos("--apply").is_some(),
@@ -846,4 +867,97 @@ fn run_app_update(prerelease: bool, apply: bool, app_version: &str) -> i32 {
             1
         }
     }
+}
+
+fn run_import_cookies(path: Option<String>) -> i32 {
+    let Some(path) = path.filter(|p| !p.starts_with("--")) else {
+        println!("cookies ok=false err=usage (yutate --import-cookies <путь к cookies.txt>)");
+        return 2;
+    };
+    let text = match std::fs::read(&path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => {
+            println!("cookies ok=false err=read: {e}");
+            return 1;
+        }
+    };
+    match crate::account::import_cookies(&text) {
+        Ok(jar) => {
+            println!(
+                "cookies ok=true count={} login_expires={:?} store={}",
+                jar.cookies.len(),
+                jar.login_expires(),
+                local_data_dir().join("cookies.bin").display()
+            );
+            println!("  Файл {path} больше не нужен — удалите его: в нём сеанс браузера открытым текстом.");
+            0
+        }
+        Err(key) => {
+            println!("cookies ok=false err={key}");
+            1
+        }
+    }
+}
+
+fn run_cookies_test(app_version: &str) -> i32 {
+    use yt_core::{InnerTubeClient, Item, Locale};
+    let Some(jar) = crate::account::cookie_jar() else {
+        println!("cookies ok=false err=not_imported (сначала yutate --import-cookies <файл>)");
+        return 1;
+    };
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("cookies ok=false err={e}");
+            return 1;
+        }
+    };
+    let client = InnerTubeClient::new(http, Locale::default()).with_cookies(jar);
+    let rt = runtime();
+    let mut failed = 0;
+    let count_videos =
+        |items: &[Item]| items.iter().filter(|i| matches!(i, Item::Video(_))).count();
+    for (name, id) in [
+        ("home", "FEwhat_to_watch"),
+        ("subscriptions", "FEsubscriptions"),
+        ("history", "FEhistory"),
+    ] {
+        let t = Instant::now();
+        match rt.block_on(client.account_feed(id)) {
+            Ok(p) => {
+                let sample: Vec<_> = p
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        Item::Video(v) => Some(v.title.chars().take(40).collect::<String>()),
+                        _ => None,
+                    })
+                    .take(3)
+                    .collect();
+                println!(
+                    "cookies {name} ok=true videos={} more={} ms={} sample={sample:?}",
+                    count_videos(&p.items),
+                    p.continuation.is_some(),
+                    t.elapsed().as_millis()
+                );
+            }
+            Err(e) => {
+                failed += 1;
+                println!("cookies {name} ok=false err={e}");
+            }
+        }
+    }
+    let t = Instant::now();
+    match rt.block_on(client.watch_later()) {
+        Ok(p) => println!(
+            "cookies watch_later ok=true videos={} ms={}",
+            p.items.items.len(),
+            t.elapsed().as_millis()
+        ),
+        Err(e) => {
+            failed += 1;
+            println!("cookies watch_later ok=false err={e}");
+        }
+    }
+    i32::from(failed > 0)
 }

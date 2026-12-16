@@ -155,3 +155,50 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+// ---- Вход через cookies (Фаза 3) ----
+
+static COOKIES: OnceLock<std::sync::Mutex<Option<Arc<yt_core::cookies::CookieJar>>>> =
+    OnceLock::new();
+
+fn cookie_store() -> DpapiFileStore {
+    DpapiFileStore::new(local_data_dir().join("cookies.bin"))
+}
+
+fn cookie_slot() -> &'static std::sync::Mutex<Option<Arc<yt_core::cookies::CookieJar>>> {
+    COOKIES.get_or_init(|| {
+        let jar = cookie_store()
+            .load()
+            .and_then(|b| serde_json::from_slice::<yt_core::cookies::CookieJar>(&b).ok())
+            .filter(|j| j.check(yt_core::auth::now_unix()).is_ok())
+            .map(Arc::new);
+        std::sync::Mutex::new(jar)
+    })
+}
+
+/// Cookies аккаунта, если вход через cookies выполнен и не истёк.
+pub fn cookie_jar() -> Option<Arc<yt_core::cookies::CookieJar>> {
+    cookie_slot().lock().ok()?.clone()
+}
+
+/// Импорт `cookies.txt`: проверить, сохранить под DPAPI. Исходный файл не трогаем —
+/// интерфейс предложит удалить его (в нём сеанс браузера открытым текстом).
+pub fn import_cookies(text: &str) -> Result<Arc<yt_core::cookies::CookieJar>, String> {
+    let jar = yt_core::cookies::CookieJar::from_netscape(text, yt_core::auth::now_unix())
+        .map_err(|e| e.l10n_key().to_string())?;
+    let data = serde_json::to_vec(&jar).map_err(|e| e.to_string())?;
+    cookie_store().save(&data)?;
+    let jar = Arc::new(jar);
+    if let Ok(mut g) = cookie_slot().lock() {
+        *g = Some(jar.clone());
+    }
+    Ok(jar)
+}
+
+/// Забыть cookies.
+pub fn forget_cookies() -> Result<(), String> {
+    if let Ok(mut g) = cookie_slot().lock() {
+        *g = None;
+    }
+    cookie_store().clear()
+}

@@ -12,6 +12,7 @@ use crate::models::{ChannelPage, ChannelTab, Item, Page, PlaylistPage, VideoDeta
 use crate::net::read_capped;
 
 const BASE: &str = "https://www.youtube.com/youtubei/v1";
+const ORIGIN: &str = "https://www.youtube.com";
 const CLIENT_NAME: &str = "WEB";
 const CLIENT_VERSION: &str = "2.20261201.00.00";
 const WEB_UA: &str =
@@ -57,11 +58,27 @@ impl Default for Locale {
 pub struct InnerTubeClient {
     http: reqwest::Client,
     locale: Locale,
+    /// Cookies аккаунта: запросы от имени пользователя (главная, история, «Смотреть позже»).
+    cookies: Option<std::sync::Arc<crate::cookies::CookieJar>>,
 }
 
 impl InnerTubeClient {
     pub fn new(http: reqwest::Client, locale: Locale) -> Self {
-        Self { http, locale }
+        Self {
+            http,
+            locale,
+            cookies: None,
+        }
+    }
+
+    /// Запросы от имени аккаунта (cookies из `cookies.txt`).
+    pub fn with_cookies(mut self, jar: std::sync::Arc<crate::cookies::CookieJar>) -> Self {
+        self.cookies = Some(jar);
+        self
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.cookies.is_some()
     }
 
     fn context(&self) -> Value {
@@ -83,15 +100,30 @@ impl InnerTubeClient {
         }
         let body = serde_json::to_vec(&payload)
             .map_err(|e| YtError::new(YtErrorKind::Parse, e.to_string()))?;
-        let resp = self
+        let mut req = self
             .http
             .post(format!("{BASE}/{endpoint}?prettyPrint=false"))
             .header(reqwest::header::USER_AGENT, WEB_UA)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ORIGIN, "https://www.youtube.com")
-            .header(reqwest::header::REFERER, "https://www.youtube.com/")
+            .header(reqwest::header::ORIGIN, ORIGIN)
+            .header(reqwest::header::REFERER, "https://www.youtube.com/");
+        req = match &self.cookies {
+            Some(jar) => {
+                let now = crate::auth::now_unix();
+                let mut r = req
+                    .header(reqwest::header::COOKIE, jar.cookie_header())
+                    .header("X-Origin", ORIGIN)
+                    .header("X-Goog-AuthUser", "0")
+                    .header("X-Youtube-Bootstrap-Logged-In", "true");
+                if let Some(a) = jar.authorization(ORIGIN, now) {
+                    r = r.header(reqwest::header::AUTHORIZATION, a);
+                }
+                r
+            }
             // Согласие с cookie-баннером ЕС, иначе вместо данных приходит страница согласия.
-            .header(reqwest::header::COOKIE, "SOCS=CAISAiAD")
+            None => req.header(reqwest::header::COOKIE, "SOCS=CAISAiAD"),
+        };
+        let resp = req
             .body(body)
             .send()
             .await
@@ -186,6 +218,36 @@ impl InnerTubeClient {
             ));
         }
         Ok(page)
+    }
+
+    /// Лента аккаунта по `browseId` (нужны cookies): `FEwhat_to_watch` — главная с рекомендациями,
+    /// `FEsubscriptions` — подписки, `FEhistory` — история YouTube.
+    pub async fn account_feed(&self, browse_id: &str) -> YtResult<Page<Item>> {
+        if self.cookies.is_none() {
+            return Err(YtError::new(
+                YtErrorKind::Http(401),
+                format!("{browse_id}: нужен вход через cookies"),
+            ));
+        }
+        let v = self
+            .post("browse", json!({ "browseId": browse_id }))
+            .await?;
+        Ok(parse::parse_feed(&v))
+    }
+
+    pub async fn home_feed(&self) -> YtResult<Page<Item>> {
+        self.account_feed("FEwhat_to_watch").await
+    }
+
+    /// «Смотреть позже» (плейлист `WL`, нужны cookies).
+    pub async fn watch_later(&self) -> YtResult<PlaylistPage> {
+        if self.cookies.is_none() {
+            return Err(YtError::new(
+                YtErrorKind::Http(401),
+                "WL: нужен вход через cookies",
+            ));
+        }
+        self.playlist("WL").await
     }
 
     pub async fn playlist(&self, playlist_id: &str) -> YtResult<PlaylistPage> {
