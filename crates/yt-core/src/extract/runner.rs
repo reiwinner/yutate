@@ -424,7 +424,9 @@ mod tests {
             .into_iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert!(a.iter().any(|x| x == "youtube:player_client=visionos;skip=hls"));
+        assert!(a
+            .iter()
+            .any(|x| x == "youtube:player_client=visionos;skip=hls"));
         assert!(a.iter().any(|x| x == "quickjs:C:/app/tools/qjs.exe"));
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(
