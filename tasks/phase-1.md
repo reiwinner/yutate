@@ -141,7 +141,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - **Bundle для оркестратора:** `target\a2.bundle` (`git bundle create target\a2.bundle origin/main..t/1.a2-player`).
 
 ### 1.A3. Страница видео и элементы управления
-Статус: review
+Статус: done
 Поток: А. Ветка `t/1.a3-video-page` от main (после слияния B1) + слияние своих A1/A2.
 Зачем: главный экран подарка.
 Сделать:
@@ -381,7 +381,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Для A3: `VideoStubPage` заменить настоящей страницей (переиспользовать её разметку «Далее» и запись истории), плеер — `media::Player`, HUD — `hud_logic`.
 
 ### 1.B4. Аккаунт: экран входа с QR-кодом и лента подписок (после подарка не блокирует)
-Статус: review
+Статус: done (живое подтверждение кода в ВМ и непустая лента подписок — за владельцем)
 Поток: Б. Ветка `t/1.b4-account` от main.
 Зачем: вход в Google (0.7 готов на уровне данных и CLI) и подписки — без них клиент не заменяет официальный.
 Сделать:
@@ -440,6 +440,11 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
     1. `cargo xtask vm-run --release --oauth --open-login --gui --exit-after-ms=600000` — откроет экран с QR-кодом и кодом в окне ВМ на 10 мин; подтвердить тестовым аккаунтом на `google.com/device` (или по QR) → увидеть «Вы вошли», возврат на главную и загрузку ленты «Подписки» + страницу «Все подписки».
     2. `cargo xtask vm-run --release --oauth --no-restore --gui --exit-after-ms=120000` — перезапуск приложения в ВМ: убедиться, что токен пережил перезапуск (сразу открывается вкладка «Подписки»), открыть панель команд (`…` или правый клик) → «Выйти» → подтвердить.
 - **Bundle для оркестратора:** `C:\agent-projects\youteight-b\target\b4.bundle` (`git bundle create target\b4.bundle origin/main..t/1.b4-account`).
+
+**Ревью 1.A3 и 1.B4 (оркестратор, 2026-12-16): принято, слито в main.**
+- A3: сквозной `--video-selftest` в ВМ PASS — 720p первый кадр 0,6–1,2 с, смена качества с дрейфом 0,02 с, полный экран, продолжение из истории, 10 переходов без роста памяти, пик 113 МиБ. Исправлена реентрантная паника оболочки при полном экране.
+- B4: QR (qrcodegen 1.8.0, без зависимостей) + device flow, подписки через Data API + RSS, выход с подтверждением; секретов в логах нет. Конфликт с A3 (home.rs, services.rs, main.rs, vm-run) разрешён оркестратором.
+- В C1: глиф `❐` у кнопки полного экрана в шапке оболочки нет в Segoe UI 8.1 — заменить геометрией, как в HUD A3.
 
 ### 1.C1. Упаковка и релиз-кандидат
 Статус: in-progress (готово: `.github/workflows/release.yml` — сборка, qjs, yt-dlp nightly с SHA256, app-local UCRT, zip, публикация по тегу; `docs/release/README-ru.txt`. Осталось: прогон на чистой ВМ, сверить README с реальным интерфейсом)
