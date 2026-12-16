@@ -1,5 +1,8 @@
-//! Видеоплеер на базе Media Foundation (`IMFMediaEngine` + `IMFDXGIDeviceManager`).
+//! Видеоплеер на базе Media Foundation (`IMFMediaEngine` + `IMFDXGIDeviceManager` + MSE).
 //! Все используемые API доступны в Windows 8.1 (минимальная ОС — Windows 8.0 / 8.1).
+
+pub mod mse;
+pub mod sidx;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -53,7 +56,7 @@ pub enum MediaEvent {
 }
 
 impl MediaEvent {
-    fn from_raw(event: u32, param1: usize, param2: u32) -> Self {
+    pub(crate) fn from_raw(event: u32, param1: usize, param2: u32) -> Self {
         match event as i32 {
             x if x == MF_MEDIA_ENGINE_EVENT_LOADSTART.0 => Self::LoadStart,
             x if x == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 => Self::LoadedMetadata,
@@ -136,7 +139,7 @@ pub fn format_time_mmss(secs: f64) -> String {
 }
 
 /// Безопасное чтение числового `PROPVARIANT` без вызова `PropVariantToUInt64` (не тянет `propsys.dll`).
-fn propvariant_to_u64(pv: &PROPVARIANT) -> Option<u64> {
+pub(crate) fn propvariant_to_u64(pv: &PROPVARIANT) -> Option<u64> {
     // VT_I2=2, VT_I4=3, VT_R4=4, VT_R8=5, VT_UI2=18, VT_UI4=19, VT_I8=20, VT_UI8=21.
     // SAFETY: читаем поле union `PROPVARIANT`, строго соответствующее тегу `vt`.
     unsafe {
@@ -171,10 +174,10 @@ impl IMFMediaEngineNotify_Impl for MediaEngineCallback_Impl {
 }
 
 /// RAII-обёртка над `MFStartup` / `MFShutdown`.
-struct MfGuard;
+pub(crate) struct MfGuard;
 
 impl MfGuard {
-    fn startup() -> Result<Self, String> {
+    pub(crate) fn startup() -> Result<Self, String> {
         // SAFETY: `MFStartup` инициализирует Media Foundation (Windows Vista+, `mfplat.dll`).
         unsafe {
             MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup failed: {e}"))?;

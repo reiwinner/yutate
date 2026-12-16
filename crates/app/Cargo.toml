@@ -14,6 +14,7 @@ metro-ui = { path = "../metro-ui" }
 platform = { path = "../platform" }
 reqwest = { workspace = true }
 rustls = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 webpki-roots = { workspace = true }
 

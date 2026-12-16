@@ -2,6 +2,7 @@
 
 mod l10n;
 mod net_probe;
+mod player_dash;
 mod player_file;
 
 use std::fs::{self, OpenOptions};
@@ -9,6 +10,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use metro_ui::{run_hello_window, HelloWindowConfig};
+use player_dash::DashPlayerArgs;
 use player_file::FilePlayerArgs;
 
 const APP_VERSION: &str = env!("YUTATE_VERSION");
@@ -20,8 +22,10 @@ struct CliArgs {
     warp: bool,
     max_feature_level_9_3: bool,
     probe_net: bool,
+    probe_codecs: bool,
     play_url: Option<String>,
     play_url_file: Option<PathBuf>,
+    play_dash_json: Option<PathBuf>,
     seek_after: Option<(u32, f64)>,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
@@ -52,6 +56,7 @@ impl CliArgs {
                 "--warp" => args.warp = true,
                 "--max-feature-level=9_3" => args.max_feature_level_9_3 = true,
                 "--probe-net" => args.probe_net = true,
+                "--probe-codecs" => args.probe_codecs = true,
                 "--play-url" => {
                     if let Some(u) = it.next() {
                         args.play_url = Some(u.as_ref().to_string());
@@ -60,6 +65,11 @@ impl CliArgs {
                 "--play-url-file" => {
                     if let Some(p) = it.next() {
                         args.play_url_file = Some(PathBuf::from(p.as_ref()));
+                    }
+                }
+                "--play-dash-json" => {
+                    if let Some(p) = it.next() {
+                        args.play_dash_json = Some(PathBuf::from(p.as_ref()));
                     }
                 }
                 "--seek-after-ms" => {
@@ -86,6 +96,8 @@ impl CliArgs {
                         args.play_url = Some(u.to_string());
                     } else if let Some(p) = arg.strip_prefix("--play-url-file=") {
                         args.play_url_file = Some(PathBuf::from(p));
+                    } else if let Some(p) = arg.strip_prefix("--play-dash-json=") {
+                        args.play_dash_json = Some(PathBuf::from(p));
                     } else if let Some(v) = arg.strip_prefix("--seek-after-ms=") {
                         args.seek_after = parse_seek_after(v);
                     }
@@ -167,19 +179,59 @@ fn main() {
         return;
     }
 
+    if cli.probe_codecs {
+        let _ = platform::attach_parent_console();
+        let mut emit = |line: &str| {
+            logger.log(line);
+            println!("{line}");
+        };
+        emit(&format!("yutate version={APP_VERSION}"));
+        emit("flags mode=probe_codecs");
+        if let Err(e) = player_dash::run_probe_codecs(&mut emit) {
+            emit(&format!("error={e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
+
     logger.log(&format!("yutate version={APP_VERSION}"));
     logger.log(&format!(
-        "flags warp={} max_feature_level_9_3={} probe_net={} play_file={} exit_after_ms={:?}",
+        "flags warp={} max_feature_level_9_3={} probe_net={} play_file={} play_dash={} exit_after_ms={:?}",
         cli.warp,
         cli.max_feature_level_9_3,
         cli.probe_net,
         cli.play_url.is_some() || cli.play_url_file.is_some(),
+        cli.play_dash_json.is_some(),
         cli.exit_after_ms
     ));
 
     match platform::enable_per_monitor_dpi() {
         Ok(()) => logger.log("dpi_awareness=per_monitor"),
         Err(e) => logger.log(&format!("dpi_awareness_error={e}")),
+    }
+
+    if let Some(json_path) = cli.play_dash_json.clone() {
+        let res = player_dash::run_dash_player(
+            DashPlayerArgs {
+                app_version: APP_VERSION,
+                json_path,
+                width: DEFAULT_WIDTH,
+                height: DEFAULT_HEIGHT,
+                force_warp: cli.warp,
+                max_feature_level_9_3: cli.max_feature_level_9_3,
+                exit_after_ms: cli.exit_after_ms,
+                seek_after: cli.seek_after,
+            },
+            logger,
+        );
+        if let Err(e) = res {
+            let err_logger = SimpleLogger {
+                path: cli.log_file.or_else(default_log_path),
+            };
+            err_logger.log(&format!("error={e}"));
+            std::process::exit(1);
+        }
+        return;
     }
 
     match resolve_play_url(&cli) {
@@ -261,7 +313,9 @@ mod tests {
             "--warp",
             "--max-feature-level=9_3",
             "--probe-net",
+            "--probe-codecs",
             "--play-url=https://example.com/v.mp4",
+            "--play-dash-json=C:\\temp\\dash.json",
             "--seek-after-ms=6000:30",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
@@ -270,7 +324,12 @@ mod tests {
         assert!(cli.warp);
         assert!(cli.max_feature_level_9_3);
         assert!(cli.probe_net);
+        assert!(cli.probe_codecs);
         assert_eq!(cli.play_url.as_deref(), Some("https://example.com/v.mp4"));
+        assert_eq!(
+            cli.play_dash_json,
+            Some(PathBuf::from("C:\\temp\\dash.json"))
+        );
         assert_eq!(cli.seek_after, Some((6000, 30.0)));
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));

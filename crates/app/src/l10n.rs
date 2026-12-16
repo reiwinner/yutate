@@ -14,6 +14,7 @@ pub struct Strings {
     pub hello_heading: &'static str,
     pub version_label: &'static str,
     pub player_title_file: &'static str,
+    pub player_title_dash: &'static str,
     pub player_loading: &'static str,
     pub player_playing: &'static str,
     pub player_paused: &'static str,
@@ -29,6 +30,7 @@ pub struct Strings {
     pub stats_fps: &'static str,
     pub stats_cpu: &'static str,
     pub stats_ram: &'static str,
+    pub stats_buf: &'static str,
 }
 
 pub const RU: Strings = Strings {
@@ -36,6 +38,7 @@ pub const RU: Strings = Strings {
     hello_heading: "Привет, Windows 8.1",
     version_label: "Версия",
     player_title_file: "Плеер · itag 18 (Media Foundation)",
+    player_title_dash: "Плеер · DASH 720p (MSE)",
     player_loading: "Загрузка видео…",
     player_playing: "Воспроизведение",
     player_paused: "Пауза",
@@ -52,6 +55,7 @@ pub const RU: Strings = Strings {
     stats_fps: "к/с",
     stats_cpu: "ЦП",
     stats_ram: "ОЗУ",
+    stats_buf: "Буфер",
 };
 
 pub const EN: Strings = Strings {
@@ -59,6 +63,7 @@ pub const EN: Strings = Strings {
     hello_heading: "Hello, Windows 8.1",
     version_label: "Version",
     player_title_file: "Player · itag 18 (Media Foundation)",
+    player_title_dash: "Player · DASH 720p (MSE)",
     player_loading: "Loading video…",
     player_playing: "Playing",
     player_paused: "Paused",
@@ -75,6 +80,7 @@ pub const EN: Strings = Strings {
     stats_fps: "fps",
     stats_cpu: "CPU",
     stats_ram: "RAM",
+    stats_buf: "Buf",
 };
 
 pub const UK: Strings = Strings {
@@ -82,6 +88,7 @@ pub const UK: Strings = Strings {
     hello_heading: "Привіт, Windows 8.1",
     version_label: "Версія",
     player_title_file: "Плеєр · itag 18 (Media Foundation)",
+    player_title_dash: "Плеєр · DASH 720p (MSE)",
     player_loading: "Завантаження відео…",
     player_playing: "Відтворення",
     player_paused: "Пауза",
@@ -98,6 +105,7 @@ pub const UK: Strings = Strings {
     stats_fps: "к/с",
     stats_cpu: "ЦП",
     stats_ram: "ОЗП",
+    stats_buf: "Буфер",
 };
 
 pub fn strings(lang: Lang) -> &'static Strings {

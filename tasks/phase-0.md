@@ -228,7 +228,7 @@ Handoff:
 Ревью:
 
 ### 0.5. Плеер: DASH 720p через MSE
-Статус: ready (после 0.4)
+Статус: review
 Зачем: 720p есть только раздельными потоками (D-004).
 Сделать:
 - `IMFMediaEngineClassFactoryEx::CreateMediaSourceExtension`.
@@ -242,6 +242,37 @@ Handoff:
 - пропущенных кадров < 1%;
 - память процесса и матрица кодеков — в отчёте.
 Handoff:
+- **Что сделано:**
+  - В `crates/media/src/sidx.rs` реализован безопасный (0 `unsafe`) парсер ISO-BMFF `ftyp` + `moov` + `sidx` (ISO/IEC 14496-12 §8.16.3) с автозапросом догрузки при усечении `sidx`, поиском сегмента по времени для перемотки и запасным режимом фиксированных кусков 512 КБ (если `sidx` нет). Добавлены 2 юнит-теста.
+  - В `crates/media/src/mse.rs` реализованы `MseMediaEnginePlayer` (`IMFMediaEngineClassFactoryEx::CreateMediaSourceExtension`, COM-мост `IMFMediaEngineExtension` через `MFCreateAsyncResult`/`MFInvokeCallback`, два `IMFSourceBuffer` для видео и аудио с `IMFSourceBufferNotify`, `SetDuration`, `SetEndOfStream`, `Append`, `Remove`, `Abort`, `GetBuffered`) и `probe_codec_matrix_headless()` для проверки 12 MIME-строк (`avc1`, `vp9`, `av01`, `mp4a`, `opus`) через `IMFMediaSourceExtension::IsTypeSupported` и `IMFMediaEngine::CanPlayType`. Весь `unsafe` изолирован в `crates/media` с `// SAFETY:`. Добавлены 2 юнит-теста.
+  - В `crates/app/src/player_dash.rs`, `l10n.rs`, `main.rs` реализованы режимы `--play-dash-json <файл>` и `--probe-codecs`: выбор лучшего `avc1 ≤ 720p` DASH + стерео `mp4a.40.2` из JSON `yt-dlp`, фоновая загрузка `Range`-сегментов на 2-поточном `tokio` + `reqwest`/`rustls` (ring) + `webpki-roots` с HTTP-заголовками из JSON (UI-поток не блокируется), потолок буфера вперёд ≤ 60 с, автоудаление старых диапазонов (`Remove`, триггер > 25 с назад → оставляем 15 с), перемотка (`←`/`→`, `--seek-after-ms`), пауза (`Space`), локализованный HUD (RU/EN/UK), очистка URL от query-параметров в логах.
+  - Отчёт с матрицей кодеков, таблицей замеров и выводами записан в `docs/phase0/0.5.md`.
+- **Обоснование зависимостей (правило 5):**
+  - `serde_json 1` (`MIT OR Apache-2.0`, ~150 КБ `.crate`, чистый Rust, уже был в `Cargo.lock` из 0.3, собирается на `i686-win7-windows-msvc`): подключён в `crates/app` для разбора JSON `yt-dlp -J` (форматы, кодеки, `http_headers`). Новых C-зависимостей и новых DLL не добавляет.
+  - Прирост release `yutate.exe` относительно 0.4: **+168 448 байт (+165 КБ)**, итоговый размер **2 840 064 байт (~2.71 МиБ)** (бюджет ≤ 15 МБ).
+- **Новые системные DLL (для `xtask/allowed-dlls.txt`, файл не менялся):**
+  - Сверх 0.4 новых DLL **нет** — всё та же единственная новая системная DLL **`mfplat.dll`** (6 функций: `MFStartup`, `MFShutdown`, `MFCreateAttributes`, `MFCreateAsyncResult`, `MFInvokeCallback` — все Windows Vista+; `MFCreateDXGIDeviceManager` — Windows 8+).
+- **Оценка памяти новых структур (правило 4):**
+  - Таблица сегментов `sidx` (на 10-минутное видео): ~117 + 60 = 177 структур `DashSegment` × 40 Б ≈ **7 КБ** (на 10-часовое видео < 400 КБ).
+  - Явные лимиты кэшей/буферов: init+sidx ≤ 2 МиБ, не более 1 активного HTTP-запроса и 1 буфера сегмента на дорожку (лимит сегмента 8 МиБ), буфер MSE вперёд ≤ 60 с + автоочистка позади (> 25 с).
+  - Фактическая ОЗУ при 720p DASH: **85–93 МиБ пик WS** в ВМ 8.1 x86; **108.6 МиБ WS (пик 112.3 МиБ, стабильна за 5 минут)** на Windows 11 (`9_3`).
+- **Проверки и главные цифры (подробно — `docs/phase0/0.5.md`):**
+  - `cargo fmt --all -- --check`: **PASS**; `cargo clippy --workspace --all-targets -- -D warnings`: **PASS**; `cargo test --workspace`: **PASS** (22 теста: 7 `app`, 7 `media`, 1 `platform`, 7 `xtask`); `cargo xtask build` и `build --release`: **PASS**; `deps-check` останавливается только на `mfplat.dll`.
+  - **Матрица кодеков (`--probe-codecs`):**
+    - Стенд A (ВМ Windows 8.1 x86): `avc1` (Baseline / 720p30 / 720p60 / 1080p) = **true**, `mp4a` (`40.2` / `40.5`) = **true**; `vp9`, `av01`, `opus` = **false**.
+    - Стенд C (Windows 11): `avc1` = **true**, `mp4a` = **true**, `opus (webm)` = **true**; `vp9` / `av01` / `opus (mp4)` = **false** (без Store-расширений и `MF_MSE_VP9_SUPPORT_ON`).
+  - **Стенд C (Windows 11, `--max-feature-level=9_3`, 5-минутный прогон `YE7VzlLtp-4` `v=136` 1280×720@24 + `a=140`):**
+    - 305 с непрерывной работы (`0→150 с`, seek `240→394.5 с`), **60.0 МБ** по `rustls` (84 видео + 41 аудио сегментов).
+    - `FirstFrame=1086 мс`, `3711/0` кадров после перемотки (~7280 всего, **0.00%** пропущено, `corrupted=0`), **24.0 fps**, дрейф **0.00 с**, макс. буфер вперёд **59.9 с / 60.0 с**, очисток `Remove` **22 / 27**, CPU ср. **0.2%**, ОЗУ **108.6 МиБ WS** (пик **112.3 МиБ**, Commit **95.9 МиБ**).
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry x86, эталонный снимок не менялся):**
+    - `--probe-codecs`: **PASS** (`status=probe_codecs_ok`).
+    - `--max-feature-level=9_3` и `--warp --max-feature-level=9_3` (42 с с перемоткой на `120 с`): 720p DASH (`1280×720`) играет, перемотка (`Seeked`) и очистка буфера (`evicts=1/1`) работают, на скриншотах чёткие HD-кадры до и после перемотки, пик ОЗУ **86.5–93.2 МиБ WS** (Commit **71–74 МиБ**). Программный декод в ВМ без 3D ожидаемо пропускает ~49–53% кадров.
+- **Отложено:**
+  - 5-минутный прогон 720p H.264 + AAC и снятие матрицы кодеков на стенде B (Dell E6530 с Windows 8.1 32-bit «как Atom» не готов).
+- **Предложения к плану / оркестратору:**
+  - Добавить `mfplat.dll` в `xtask/allowed-dlls.txt`.
+  - Подтвердить D-004 как **GO** по итогам 0.4–0.5 (после контрольного прогона на E6530): MSE на Windows 8.1 x86 работает стабильно и укладывается в память с почти 3-кратным запасом.
+  - На заметку для Фазы 5 (VP9 на Windows 10/11): для включения VP9 в MSE на 10/11 потребуется передавать `MF_MSE_VP9_SUPPORT = MF_MSE_VP9_SUPPORT_ON` в `CreateMediaSourceExtension` (под проверкой версии / игнорированием ошибки на 8.1).
 Ревью:
 
 ### 0.6. InnerTube: RustyPipe или своё
