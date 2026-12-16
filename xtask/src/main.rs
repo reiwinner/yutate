@@ -1,5 +1,6 @@
 mod deps_check;
 mod vm_run;
+mod ytdlp_probe;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -142,8 +143,83 @@ Commands:
       --probe-net           Run headless --probe-net check (no window/screenshot)
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
+  ytdlp-probe [options]     Run Phase 0.3 yt-dlp + QuickJS probe over tests/videos.toml
+      --videos <path>       Path to videos.toml (default: tests/videos.toml)
+      --ytdlp <path>        Path to unpacked yt-dlp_x86.exe
+      --ytdlp-onefile <p>   Path to one-file yt-dlp_x86.exe for startup comparison
+      --qjs <path>          Path to qjs.exe (quickjs-ng >= 0.12)
+      --cookies <path>      Optional cookies.txt of test account (runs both modes)
+      --extractor-args <s>  Extra --extractor-args passed to yt-dlp (repeatable)
+      --out <dir>           Output directory for JSON/MD results
+      --label <name>        Run label for output filenames (default: probe)
+      --limit <n>           Limit number of videos from videos.toml
+      --skip-warm           Skip second (warm cache) extraction pass
+      --skip-startup        Skip --version startup benchmark
 "
     );
+}
+
+fn parse_ytdlp_probe_args(
+    root: &Path,
+    args: &[String],
+) -> Result<ytdlp_probe::ProbeOptions, String> {
+    let mut opts = ytdlp_probe::ProbeOptions::with_defaults(root);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--videos" => {
+                if let Some(p) = it.next() {
+                    opts.videos_path = PathBuf::from(p);
+                }
+            }
+            "--ytdlp" => {
+                if let Some(p) = it.next() {
+                    opts.ytdlp_unpacked = PathBuf::from(p);
+                }
+            }
+            "--ytdlp-onefile" => {
+                if let Some(p) = it.next() {
+                    opts.ytdlp_onefile = Some(PathBuf::from(p));
+                }
+            }
+            "--qjs" => {
+                if let Some(p) = it.next() {
+                    opts.qjs_path = PathBuf::from(p);
+                }
+            }
+            "--cookies" => {
+                if let Some(p) = it.next() {
+                    opts.cookies_path = Some(PathBuf::from(p));
+                }
+            }
+            "--extractor-args" => {
+                if let Some(s) = it.next() {
+                    opts.extractor_args.push(s.clone());
+                }
+            }
+            "--out" => {
+                if let Some(p) = it.next() {
+                    opts.out_dir = PathBuf::from(p);
+                }
+            }
+            "--label" => {
+                if let Some(s) = it.next() {
+                    opts.label = s.clone();
+                }
+            }
+            "--limit" => {
+                if let Some(s) = it.next() {
+                    opts.limit = s.parse::<usize>().ok();
+                }
+            }
+            "--skip-warm" => opts.skip_warm = true,
+            "--skip-startup" => opts.skip_startup = true,
+            other => {
+                return Err(format!("unknown ytdlp-probe option '{other}'"));
+            }
+        }
+    }
+    Ok(opts)
 }
 
 fn main() -> ExitCode {
@@ -200,6 +276,9 @@ fn main() -> ExitCode {
                 }
             }
             cmd_build(&root, opts.release).and_then(|exe| vm_run::run_vm(&root, &exe, &opts))
+        }
+        "ytdlp-probe" => {
+            parse_ytdlp_probe_args(&root, &args[1..]).and_then(|o| ytdlp_probe::run_probe(&o))
         }
         other => Err(format!(
             "unknown xtask subcommand '{other}'. Run `cargo xtask help`."

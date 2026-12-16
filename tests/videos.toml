@@ -1,0 +1,106 @@
+# Эталонный набор видео для Фазы 0 (docs/TESTING.md, задача 0.3).
+# ~20 публичных видео разных категорий для проверки извлечения yt-dlp + QuickJS-ng.
+# Формат: id, category, note, expect_error (опционально: true для 18+ без cookies и geo-block).
+
+[[video]]
+id = "YE7VzlLtp-4"
+category = "regular"
+note = "Обычное видео (Big Buck Bunny, CC, 1080p, 10 мин)"
+
+[[video]]
+id = "eRsGyueVLvQ"
+category = "regular_subs"
+note = "Обычное видео с субтитрами (Sintel Open Movie, CC, 29 языков)"
+
+[[video]]
+id = "W6NZfCO5SIk"
+category = "regular_edu"
+note = "Обычное обучающее видео (1080p, 48 мин)"
+
+[[video]]
+id = "C0DPdy98e4c"
+category = "regular_short"
+note = "Короткое тестовое видео (480p, 18 с)"
+
+[[video]]
+id = "dQw4w9WgXcQ"
+category = "music_av1"
+note = "Музыкальный клип с правообладателем + популярное AV1 (Rick Astley, 4K)"
+
+[[video]]
+id = "fJ9rUzIMcZQ"
+category = "music_copyright"
+note = "Музыкальный клип с правообладателем + субтитры (Queen, 18 языков)"
+
+[[video]]
+id = "9bZkp7q19f0"
+category = "music_popular_av1"
+note = "Музыкальный клип с правообладателем + популярное AV1 (PSY)"
+
+[[video]]
+id = "kJQP7kiw5Fk"
+category = "music_popular_av1"
+note = "Популярный музыкальный клип с AV1 (Despacito)"
+
+[[video]]
+id = "XqZsoesa55w"
+category = "popular_av1"
+note = "Сверхпопулярное видео с AV1 (Baby Shark)"
+
+[[video]]
+id = "07FYdnEawAQ"
+category = "age_restricted"
+note = "Видео 18+ (требует подтверждения возраста / входа)"
+expect_error_no_cookies = true
+
+[[video]]
+id = "HtVdAasjOgU"
+category = "age_restricted_embed"
+note = "Видео 18+ с разрешённым embed (проверка поведения без cookies)"
+expect_error_no_cookies = true
+
+[[video]]
+id = "mPZkdNFkNps"
+category = "long_3h_plus"
+note = "Длинное видео > 3 ч (8 часов, 1080p30)"
+
+[[video]]
+id = "nDq6TstdEi8"
+category = "long_3h_plus"
+note = "Длинное видео > 3 ч (10 часов, 720p30)"
+
+[[video]]
+id = "aqz-KE-bpKQ"
+category = "1080p60"
+note = "1080p60 / 4K60 (Big Buck Bunny 60fps, Blender CC)"
+
+[[video]]
+id = "LXb3EKWsInQ"
+category = "1080p60_av1"
+note = "1080p60 / 4K60 HDR + популярное AV1 (Costa Rica)"
+
+[[video]]
+id = "_0X47Y4kVTE"
+category = "vertical"
+note = "Вертикальное видео 1080x1920 (YouTube Shorts)"
+
+[[video]]
+id = "jNQXAC9IVRw"
+category = "old_240p"
+note = "Старое видео 240p (Me at the zoo, 2005, 320x240@15)"
+
+[[video]]
+id = "M7lc1UVf-VE"
+category = "former_premiere"
+note = "Бывшая премьера / архив трансляции (was_live=true, 720p30)"
+
+[[video]]
+id = "sJL6WA-aGkQ"
+category = "region_blocked"
+note = "Видео, недоступное в регионе (ограничено Японией)"
+expect_error_no_cookies = true
+
+[[video]]
+id = "aircAruvnKk"
+category = "subtitles"
+note = "Видео с большим числом субтитров + 1080p60 (3Blue1Brown, 30 языков)"

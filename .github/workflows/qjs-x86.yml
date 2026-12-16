@@ -1,0 +1,95 @@
+name: Build QuickJS-ng x86
+
+on:
+  workflow_dispatch:
+    inputs:
+      qjs_version:
+        description: "quickjs-ng release tag (must be >= v0.12.0)"
+        required: false
+        default: "v0.18.0"
+  push:
+    branches: [main, "t/**"]
+    paths:
+      - ".github/workflows/qjs-x86.yml"
+  pull_request:
+    paths:
+      - ".github/workflows/qjs-x86.yml"
+
+jobs:
+  build-qjs-x86:
+    name: QuickJS-ng Windows x86 (static MSVC /MT)
+    runs-on: windows-latest
+    steps:
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.qjs_version }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "v0.18.0"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "ver=$($tag.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download quickjs-ng source
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $url = "https://github.com/quickjs-ng/quickjs/archive/refs/tags/$tag.tar.gz"
+          New-Item -ItemType Directory -Force -Path build-qjs/src | Out-Null
+          curl.exe -fsSL -H "User-Agent: Yutate-CI" -o build-qjs/quickjs.tar.gz $url
+          tar.exe -xzf build-qjs/quickjs.tar.gz -C build-qjs/src
+
+      - name: Configure and build qjs.exe (Win32, static /MT, SSE2)
+        shell: pwsh
+        run: |
+          $srcDir = (Get-ChildItem -Directory build-qjs/src | Select-Object -First 1).FullName
+          cmake -S $srcDir -B build-qjs/out `
+            -G "Visual Studio 17 2022" -A Win32 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCMAKE_C_FLAGS="/arch:SSE2"
+          cmake --build build-qjs/out --config Release --target qjs_exe --parallel
+
+      - name: Verify binary (x86, static imports, execution)
+        shell: pwsh
+        run: |
+          $exe = "build-qjs/out/Release/qjs.exe"
+          if (-not (Test-Path $exe)) { throw "qjs.exe not found" }
+
+          $verOut = & $exe --version
+          Write-Host "qjs --version: $verOut"
+          $smoke = & $exe -e "console.log(2 + 2)"
+          if ($smoke.Trim() -ne "4") { throw "smoke test failed: $smoke" }
+
+          # Check PE32 x86 header (machine 0x014C) and static CRT imports via dumpbin
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcVars = Join-Path (& $vswhere -latest -property installationPath) "VC\Auxiliary\Build\vcvars32.bat"
+          $dumpOut = cmd.exe /c "call `"$vcVars`" >nul && dumpbin /headers `"$exe`" && dumpbin /imports `"$exe`""
+          if ($dumpOut -notmatch "14C machine \(x86\)") {
+            throw "Expected x86 PE machine (0x14C)"
+          }
+          $dllLines = $dumpOut | Select-String -Pattern "^\s+([A-Za-z0-9._-]+\.dll)\s*$"
+          $dlls = $dllLines | ForEach-Object { $_.Matches[0].Groups[1].Value.ToLowerInvariant() } | Sort-Object -Unique
+          Write-Host "Imported DLLs: $($dlls -join ', ')"
+          $allowed = @("kernel32.dll", "ntdll.dll")
+          $bad = $dlls | Where-Object { $allowed -notcontains $_ }
+          if ($bad) {
+            throw "Unexpected DLL imports in qjs.exe: $($bad -join ', ')"
+          }
+
+          New-Item -ItemType Directory -Force -Path build-qjs/dist | Out-Null
+          Copy-Item $exe build-qjs/dist/qjs.exe
+          $hash = (Get-FileHash build-qjs/dist/qjs.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  qjs.exe" | Set-Content -Encoding Ascii build-qjs/dist/SHA256SUMS.txt
+          Write-Host "SHA256: $hash"
+          Write-Host "Size: $((Get-Item build-qjs/dist/qjs.exe).Length) bytes"
+
+      - name: Upload qjs.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qjs-win81-x86
+          path: |
+            build-qjs/dist/qjs.exe
+            build-qjs/dist/SHA256SUMS.txt
+          if-no-files-found: error
