@@ -88,6 +88,12 @@ pub enum DataRequest {
     },
     /// Выход из аккаунта: сброс токенов и кэша, отзыв токена у Google.
     SignOut,
+    /// Отрезки SponsorBlock для видео (по настройкам из `settings()`; выключено — пустой список).
+    SponsorSegments(String),
+    /// Название DeArrow (выключено — пусто).
+    Branding(String),
+    /// Дизлайки Return YouTube Dislike (выключено — `None`).
+    Votes(String),
 }
 
 /// Результат одного опроса device flow для экрана входа (сырые токены в UI не передаются).
@@ -121,6 +127,9 @@ pub enum DataResult {
     DeviceCode(DeviceCode),
     DevicePoll(DevicePollResult),
     SignedOut,
+    SponsorSegments(Vec<yt_core::extras::sponsorblock::Segment>),
+    Branding(yt_core::extras::dearrow::Branding),
+    Votes(Option<yt_core::extras::ryd::Votes>),
 }
 
 /// Ошибка для интерфейса: текст берётся из `ctx.strings().error_text(l10n_key)`.
@@ -439,8 +448,73 @@ async fn run_async(
             platform::logging::info("auth: signed out");
             Ok(DataResult::SignedOut)
         }
+        // Дополнения сообщества: ошибки только в лог, страница обходится без данных.
+        DataRequest::SponsorSegments(id) => {
+            let sb = settings().sponsorblock.clone();
+            let segs = yt_core::extras::sponsorblock::fetch_segments(&http, &id, &sb)
+                .await
+                .map_err(extras_err)?;
+            Ok(DataResult::SponsorSegments(segs))
+        }
+        DataRequest::Branding(id) => {
+            if !settings().dearrow_titles {
+                return Ok(DataResult::Branding(Default::default()));
+            }
+            let b = yt_core::extras::dearrow::fetch_branding(&http, &id)
+                .await
+                .map_err(extras_err)?;
+            Ok(DataResult::Branding(b))
+        }
+        DataRequest::Votes(id) => {
+            if !settings().show_dislikes {
+                return Ok(DataResult::Votes(None));
+            }
+            let v = yt_core::extras::ryd::fetch_votes(&http, &id)
+                .await
+                .map_err(extras_err)?;
+            Ok(DataResult::Votes(v))
+        }
     }
 }
+
+fn extras_err(e: yt_core::extras::ExtrasError) -> DataError {
+    platform::logging::warn(&format!("extras: {e}"));
+    DataError {
+        l10n_key: "error_network",
+        detail: e.to_string(),
+        engine_update_suggested: false,
+        needs_relogin: false,
+    }
+}
+
+static SETTINGS: OnceLock<Mutex<yt_core::settings::Settings>> = OnceLock::new();
+
+fn settings_path() -> std::path::PathBuf {
+    crate::cli_tools::local_data_dir().join("settings.json")
+}
+
+/// Настройки пользователя (`%LOCALAPPDATA%\Yutate\settings.json`), читаются при первом обращении.
+pub fn settings() -> MutexGuard<'static, yt_core::settings::Settings> {
+    SETTINGS
+        .get_or_init(|| Mutex::new(yt_core::settings::Settings::load(&settings_path())))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Сохранить настройки в фоне (после изменения на странице настроек).
+pub fn save_settings_async(ctx: &PageContext<'_>) {
+    ctx.spawn_blocking(|| {
+        let snapshot = settings().clone();
+        if let Err(e) = snapshot.save(&settings_path()) {
+            platform::logging::warn(&format!("settings save failed: {e}"));
+        }
+        AppMessage::custom(SettingsSaved)
+    });
+}
+
+/// Сообщение «настройки записаны» (страницы могут игнорировать).
+#[derive(Debug)]
+pub struct SettingsSaved;
 
 fn require_signed_in() -> Result<Arc<AuthSession>, DataError> {
     let session = account::session().ok_or_else(|| DataError::from(AuthError::NotConfigured))?;

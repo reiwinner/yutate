@@ -4,6 +4,7 @@ pub mod auth;
 pub mod dataapi;
 pub mod error;
 pub mod extract;
+pub mod extras;
 pub mod feed;
 pub mod history;
 pub mod innertube;
@@ -11,6 +12,7 @@ pub mod json_util;
 pub mod models;
 pub mod net;
 pub mod probe;
+pub mod settings;
 pub mod thumbs;
 
 pub use error::{YtError, YtErrorKind, YtResult};

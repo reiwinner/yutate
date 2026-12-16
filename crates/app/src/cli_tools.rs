@@ -6,7 +6,8 @@
 //! - `--rollback-engine` — откатить yt-dlp на предыдущую версию;
 //! - `--login` — вход в Google по коду (device flow), токены под DPAPI (0.7);
 //! - `--account-test [id видео]` — подписки, свои плейлисты, оценка видео через Data API;
-//! - `--logout` — выйти и отозвать токены.
+//! - `--logout` — выйти и отозвать токены;
+//! - `--extras-test [id видео]` — SponsorBlock, DeArrow, Return YouTube Dislike для одного видео.
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -36,6 +37,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "account-test"
     } else if pos("--logout").is_some() {
         "logout"
+    } else if pos("--extras-test").is_some() {
+        "extras-test"
     } else {
         return None;
     };
@@ -74,6 +77,10 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
             app_version,
         ),
         "logout" => run_logout(app_version),
+        "extras-test" => run_extras_test(
+            value("--extras-test").filter(|v| !v.starts_with("--")),
+            app_version,
+        ),
         _ => match value("--dump-innertube") {
             Some(dir) => run_dump(Path::new(&dir), app_version),
             None => 2,
@@ -690,4 +697,65 @@ fn run_logout(app_version: &str) -> i32 {
             1
         }
     }
+}
+
+fn run_extras_test(video_id: Option<String>, app_version: &str) -> i32 {
+    use yt_core::extras::{dearrow, ryd, sponsorblock};
+    // Любое видео; для проверки отрезков лучше передать ролик с интеграцией.
+    let id = video_id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("extras ok=false err={e}");
+            return 1;
+        }
+    };
+    let rt = runtime();
+    let mut failed = 0;
+    let settings = sponsorblock::SponsorSettings::default();
+    let t = Instant::now();
+    match rt.block_on(sponsorblock::fetch_segments(&http, &id, &settings)) {
+        Ok(segs) => {
+            println!(
+                "extras sponsorblock ok=true video={id} segments={} ms={}",
+                segs.len(),
+                t.elapsed().as_millis()
+            );
+            for s in segs.iter().take(8) {
+                println!(
+                    "  {:>8.1}–{:<8.1} {:?} {:?}",
+                    s.start, s.end, s.category, s.action
+                );
+            }
+        }
+        Err(e) => {
+            failed += 1;
+            println!("extras sponsorblock ok=false err={e}");
+        }
+    }
+    let t = Instant::now();
+    match rt.block_on(dearrow::fetch_branding(&http, &id)) {
+        Ok(b) => println!(
+            "extras dearrow ok=true title={:?} thumb_time={:?} ms={}",
+            b.title,
+            b.thumbnail_time,
+            t.elapsed().as_millis()
+        ),
+        Err(e) => {
+            failed += 1;
+            println!("extras dearrow ok=false err={e}");
+        }
+    }
+    let t = Instant::now();
+    match rt.block_on(ryd::fetch_votes(&http, &id)) {
+        Ok(v) => println!(
+            "extras ryd ok=true votes={v:?} ms={}",
+            t.elapsed().as_millis()
+        ),
+        Err(e) => {
+            failed += 1;
+            println!("extras ryd ok=false err={e}");
+        }
+    }
+    i32::from(failed > 0)
 }
