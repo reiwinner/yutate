@@ -24,6 +24,10 @@ pub struct VmRunOptions {
     pub legacy_hub: bool,
     pub cli: Option<String>,
     pub tools: Option<PathBuf>,
+    pub oauth: Option<PathBuf>,
+    pub open_login: bool,
+    pub open_subscriptions: bool,
+    pub exit_after_ms: Option<u32>,
     pub no_restore: bool,
     pub gui: bool,
     pub snapshot: String,
@@ -43,6 +47,10 @@ impl Default for VmRunOptions {
             legacy_hub: false,
             cli: None,
             tools: None,
+            oauth: None,
+            open_login: false,
+            open_subscriptions: false,
+            exit_after_ms: None,
             no_restore: false,
             gui: false,
             snapshot: DEFAULT_SNAPSHOT.to_string(),
@@ -403,6 +411,10 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
         } else {
             "video-selftest-default-9_3"
         }
+    } else if opts.open_login {
+        "login"
+    } else if opts.open_subscriptions {
+        "subscriptions"
     } else if opts.shell_selftest {
         if opts.warp {
             "selftest-warp-9_3"
@@ -498,6 +510,33 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
 
     if let Some(tools_dir) = opts.tools.as_deref() {
         copy_tools_to_vm(&vbox, &cfg, tools_dir, &out_dir)?;
+    }
+
+    if let Some(oauth_src) = opts.oauth.as_deref() {
+        if !oauth_src.is_file() {
+            return Err(format!(
+                "--oauth file does not exist: {}",
+                oauth_src.display()
+            ));
+        }
+        let oauth_str = oauth_src.to_str().ok_or("non-UTF-8 --oauth path")?;
+        let guest_oauth = format!(r"C:\Users\{}\oauth.json", cfg.user);
+        println!("vm-run: copying oauth credentials -> {guest_oauth}");
+        run_vbox(
+            &vbox,
+            &[
+                "guestcontrol",
+                &cfg.name,
+                "copyto",
+                "--username",
+                &cfg.user,
+                "--password",
+                &cfg.password,
+                oauth_str,
+                &guest_oauth,
+            ],
+            "guestcontrol copyto oauth.json",
+        )?;
     }
 
     if let Some(cli_args) = opts.cli.as_deref() {
@@ -649,15 +688,23 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
             extra_flags.push_str(&format!(" --video-selftest-cycles={c}"));
         }
     }
-    let exit_ms = if opts.video_selftest {
+    if opts.open_login {
+        extra_flags.push_str(" --open-login");
+    }
+    if opts.open_subscriptions {
+        extra_flags.push_str(" --open-subscriptions");
+    }
+    let exit_ms = opts.exit_after_ms.unwrap_or(if opts.video_selftest {
         210_000
     } else if opts.shell_selftest {
         42_000
     } else if opts.bench_scroll {
         18_000
+    } else if opts.open_login || opts.open_subscriptions {
+        14_000
     } else {
         10_000
-    };
+    });
 
     // Запускаем yutate.exe в интерактивной сессии рабочего стола (Session 1) через .cmd и schtasks /it,
     // чтобы окно отобразилось на экране и попало на снимок экрана без проблем с экранированием кавычек.
@@ -781,8 +828,14 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
             }
         }
     } else {
-        // Ждём отрисовки окна (в режиме --bench-scroll — загрузки миниатюр и начала прокрутки) и снимаем скриншот.
-        let screenshot_wait_s = if opts.bench_scroll { 11 } else { 5 };
+        // Ждём отрисовки окна (в режиме --bench-scroll — загрузки миниатюр, в --open-login — получения QR-кода).
+        let screenshot_wait_s = if opts.bench_scroll {
+            11
+        } else if opts.open_login || opts.open_subscriptions {
+            7
+        } else {
+            5
+        };
         thread::sleep(Duration::from_secs(screenshot_wait_s));
     }
     let screenshot_path = out_dir.join(format!("screenshot-{suffix}.png"));
@@ -804,12 +857,19 @@ pub fn run_vm(root: &Path, exe_path: &Path, opts: &VmRunOptions) -> Result<(), S
     }
 
     // Ждём чистого завершения yutate.exe по таймеру (--exit-after-ms).
-    let tail_wait_s = if opts.shell_selftest || opts.video_selftest {
+    let tail_wait_s = if opts.exit_after_ms.is_some() {
+        let already_waited = if opts.open_login || opts.open_subscriptions {
+            7
+        } else {
+            5
+        };
+        (u64::from(exit_ms) / 1000).saturating_sub(already_waited) + 3
+    } else if opts.shell_selftest || opts.video_selftest {
         3
     } else if opts.bench_scroll {
         10
     } else {
-        7
+        9
     };
     thread::sleep(Duration::from_secs(tail_wait_s));
     let _ = guest_cmd(

@@ -1,5 +1,7 @@
-//! Страницы приложения Yutate (задачи 1.B3 и 1.A3):
-//! - `HomePage`: крупный поиск с подсказками + секция «Недавно просмотренные» (или «Найдите что-нибудь»);
+//! Страницы приложения Yutate (задачи 1.B3, 1.A3, 1.B4):
+//! - `HomePage`: крупный поиск с подсказками, секция «Подписки» (при входе) и «Недавно просмотренные»;
+//! - `LoginPage`: вход через Google по QR-коду и короткому коду (device flow);
+//! - `SubscriptionsPage`: «Все подписки» — список каналов → `ChannelPage`;
 //! - `SearchPage`: поиск с подсказками, результатами (сетка плиток с подгрузкой) и карточками каналов;
 //! - `ChannelPage`: шапка канала (аватар, название, подписчики) и вкладки «Видео» / «Плейлисты»;
 //! - `PlaylistPage`: шапка плейлиста и вертикальный список видео с подгрузкой;
@@ -11,9 +13,11 @@
 
 pub mod channel;
 pub mod home;
+pub mod login;
 pub mod playlist;
 pub mod search;
 pub mod search_bar;
+pub mod subscriptions;
 pub mod video;
 
 use std::sync::{Arc, Mutex};
@@ -22,8 +26,10 @@ use yt_core::VideoCard;
 
 pub use channel::ChannelPage;
 pub use home::HomePage;
+pub use login::LoginPage;
 pub use playlist::PlaylistPage;
 pub use search::SearchPage;
+pub use subscriptions::SubscriptionsPage;
 pub use video::VideoPage;
 
 /// Левое поле страницы по гайдлайнам Windows 8.1 Modern UI (`docs/DESIGN.md`: 120 DIP при ≥ 1000 DIP).

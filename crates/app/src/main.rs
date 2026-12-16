@@ -56,6 +56,8 @@ struct CliArgs {
     shell_selftest_demo: bool,
     video_selftest: bool,
     video_selftest_cycles: Option<u32>,
+    open_login: bool,
+    open_subscriptions: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -156,6 +158,8 @@ impl CliArgs {
                         args.video_selftest_cycles = n.as_ref().parse::<u32>().ok();
                     }
                 }
+                "--open-login" => args.open_login = true,
+                "--open-subscriptions" => args.open_subscriptions = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -588,7 +592,10 @@ fn main() {
         return;
     }
 
-    // Основной режим (Фаза 1, 1.B3 + 1.A3): однооконная оболочка Modern UI + реальные страницы YouTube.
+    // Заранее читаем `oauth.json` и DPAPI-токены до входа в цикл окна, чтобы UI-поток не трогал диск.
+    let _ = account::session();
+
+    // Основной режим (Фаза 1, 1.B3/1.B4): однооконная оболочка Modern UI + реальные страницы YouTube.
     // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)
     // доступны только за `--shell-selftest-demo` или `--bench-scroll`.
     services::set_extractor_overrides(cli.ytdlp.clone(), cli.qjs.clone());
@@ -621,7 +628,14 @@ fn main() {
         } else {
             None
         };
-        Box::new(HomePage::new(s, selftest))
+        let mut home = HomePage::new(s, selftest);
+        if cli.open_login {
+            home = home.with_open_login();
+        }
+        if cli.open_subscriptions {
+            home = home.with_open_subscriptions();
+        }
+        Box::new(home)
     };
 
     let result = run_shell(shell_config, initial_page, |first| {
@@ -711,6 +725,8 @@ mod tests {
             "--shell-selftest-demo",
             "--video-selftest",
             "--video-selftest-cycles=10",
+            "--open-login",
+            "--open-subscriptions",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -741,6 +757,8 @@ mod tests {
         assert!(cli.shell_selftest_demo);
         assert!(cli.video_selftest);
         assert_eq!(cli.video_selftest_cycles, Some(10));
+        assert!(cli.open_login);
+        assert!(cli.open_subscriptions);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }

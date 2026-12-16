@@ -1,4 +1,5 @@
-//! Сервисы данных для страниц (1.A3, 1.B3): InnerTube, извлечение потоков yt-dlp, обновление движка.
+//! Сервисы данных для страниц (1.A3, 1.B3, 1.B4): InnerTube, извлечение потоков yt-dlp,
+//! обновление движка, аккаунт Google (device flow) и подписки (Data API + RSS).
 //!
 //! Страница вызывает, например, `services::request(ctx, DataRequest::Search(q))`, запоминает
 //! возвращённый номер и в `on_message` разбирает `AppMessage::Custom(DataReply)`:
@@ -20,20 +21,41 @@
 //! Подключение к страницам — в 1.A3/1.B3 (главная вызывает `maybe_update_engine(ctx, false)` в `on_enter`).
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use metro_ui::widgets::VideoTileData;
-use metro_ui::{AppMessage, Lang, PageContext};
+use metro_ui::{AppMessage, Lang, PageContext, Strings};
+use yt_core::auth::{
+    now_unix, poll_token, start_device_flow, AuthError, AuthSession, DeviceCode, PollOutcome,
+    SCOPE_YOUTUBE,
+};
+use yt_core::dataapi::{DataApi, Rating};
 use yt_core::extract::{CodecCaps, ExtractError, Extracted, Extractor};
 use yt_core::history::History;
+use yt_core::probe::RssEntry;
 use yt_core::{
-    ChannelPage, ChannelTab, InnerTubeClient, Item, Locale, Page, PlaylistPage, VideoCard,
-    VideoDetails, YtError,
+    ChannelCard, ChannelPage, ChannelRef, ChannelTab, InnerTubeClient, Item, Locale, Page,
+    PlaylistPage, VideoCard, VideoDetails, YtError, YtErrorKind,
 };
 
+use crate::account;
 use crate::cli_tools::{default_extractor_config, engine_layout};
+
+/// Верхний предел числа страниц подписок Data API на сессию (20 × 50 = 1000 каналов, 20 ед. квоты).
+const MAX_SUBSCRIPTION_PAGES: usize = 20;
+/// Верхний предел числа каналов-подписок в кэше сессии (AGENTS.md, правило 4).
+const MAX_SUBSCRIPTION_CHANNELS: usize = 1000;
+/// Сколько RSS-лент каналов опрашивать одновременно (1.B4: по 4 параллельно, без квоты).
+const MAX_RSS_CONCURRENCY: usize = 4;
+/// Верхний предел числа каналов, для которых собирается RSS-лента за один проход.
+const MAX_RSS_CHANNELS: usize = 250;
+/// Таймаут на один RSS-запрос канала, чтобы один «подвисший» канал не держал всю ленту.
+const RSS_CHANNEL_TIMEOUT: Duration = Duration::from_secs(8);
+/// Сколько свежих видео оставлять в ленте подписок (1.B4: 60 последних по дате).
+pub const SUBSCRIPTION_FEED_LIMIT: usize = 60;
 
 /// Что запросить.
 #[derive(Debug, Clone)]
@@ -49,6 +71,38 @@ pub enum DataRequest {
     Streams(String),
     /// Принудительно полная ступень yt-dlp (`Stage::Full` с QuickJS — для `itag 18` или после 403 на `visionos`).
     StreamsFull(String),
+    /// Все подписки пользователя через Data API (все страницы, кэш на сессию).
+    Subscriptions,
+    /// Лента новых видео из подписок: каналы (кэш/Data API) + RSS (по 4 параллельно), 60 последних.
+    SubscriptionFeed,
+    /// Моя оценка видео через Data API (для 1.A3 после слияния).
+    Rating(String),
+    /// Поставить / снять оценку видео через Data API (для 1.A3 после слияния).
+    Rate(String, Rating),
+    /// Шаг 1 входа через Google (device flow): получить код и ссылку QR.
+    StartDeviceFlow,
+    /// Шаг 2 входа через Google: один опрос токена; при успехе сразу сохраняет токен под DPAPI.
+    PollDeviceToken {
+        code: DeviceCode,
+        interval_secs: u64,
+    },
+    /// Выход из аккаунта: сброс токенов и кэша, отзыв токена у Google.
+    SignOut,
+}
+
+/// Результат одного опроса device flow для экрана входа (сырые токены в UI не передаются).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevicePollResult {
+    Pending,
+    SlowDown(u64),
+    SignedIn,
+}
+
+/// Собранная лента подписок: сколько каналов всего и 60 последних видео по дате.
+#[derive(Debug, Clone)]
+pub struct SubscriptionFeedData {
+    pub channels_count: usize,
+    pub videos: Vec<VideoCard>,
 }
 
 /// Что пришло.
@@ -60,6 +114,13 @@ pub enum DataResult {
     Channel(Box<ChannelPage>),
     Playlist(Box<PlaylistPage>),
     Streams(Box<Extracted>),
+    Subscriptions(Vec<ChannelCard>),
+    SubscriptionFeed(SubscriptionFeedData),
+    Rating(Rating),
+    Rated(Rating),
+    DeviceCode(DeviceCode),
+    DevicePoll(DevicePollResult),
+    SignedOut,
 }
 
 /// Ошибка для интерфейса: текст берётся из `ctx.strings().error_text(l10n_key)`.
@@ -70,6 +131,8 @@ pub struct DataError {
     pub detail: String,
     /// Показать кнопку «Обновить движок» (ошибка похожа на устаревший yt-dlp).
     pub engine_update_suggested: bool,
+    /// Токен обновления недействителен — нужно снова открыть экран входа.
+    pub needs_relogin: bool,
 }
 
 impl From<YtError> for DataError {
@@ -78,6 +141,7 @@ impl From<YtError> for DataError {
             l10n_key: e.l10n_key(),
             detail: format!("{:?}: {}", e.kind, e.detail),
             engine_update_suggested: false,
+            needs_relogin: false,
         }
     }
 }
@@ -88,6 +152,18 @@ impl From<ExtractError> for DataError {
             l10n_key: e.l10n_key(),
             engine_update_suggested: e.suggests_engine_update(),
             detail: format!("{:?}: {}", e.kind, e.detail),
+            needs_relogin: false,
+        }
+    }
+}
+
+impl From<AuthError> for DataError {
+    fn from(e: AuthError) -> Self {
+        Self {
+            l10n_key: e.l10n_key(),
+            detail: e.to_string(),
+            engine_update_suggested: false,
+            needs_relogin: matches!(e, AuthError::NeedsRelogin),
         }
     }
 }
@@ -110,6 +186,47 @@ static EXTRACTOR: OnceLock<Arc<Extractor>> = OnceLock::new();
 static EXTRACTOR_OVERRIDES: OnceLock<(Option<String>, Option<String>)> = OnceLock::new();
 static UPDATE_STARTED: AtomicBool = AtomicBool::new(false);
 static HISTORY: OnceLock<Mutex<History>> = OnceLock::new();
+static ACCOUNT_CACHE: OnceLock<Mutex<AccountCache>> = OnceLock::new();
+static SUBSCRIPTIONS_FETCH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+#[derive(Default)]
+struct AccountCache {
+    channels: Option<Vec<ChannelCard>>,
+    feed: Option<SubscriptionFeedData>,
+}
+
+fn account_cache() -> MutexGuard<'static, AccountCache> {
+    ACCOUNT_CACHE
+        .get_or_init(|| Mutex::new(AccountCache::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+fn subscriptions_fetch_lock() -> &'static tokio::sync::Mutex<()> {
+    SUBSCRIPTIONS_FETCH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Сбрасывает кэш подписок и их ленты на текущую сессию (при входе, выходе или ручном обновлении).
+pub fn invalidate_subscriptions_cache() {
+    let mut cache = account_cache();
+    cache.channels = None;
+    cache.feed = None;
+}
+
+/// Сбрасывает только кэш RSS-ленты подписок (список каналов в кэше сохраняется, без расхода квоты Data API).
+pub fn invalidate_subscription_feed_cache() {
+    account_cache().feed = None;
+}
+
+/// Кэшированный список каналов-подписок текущей сессии (без сетевых запросов).
+pub fn cached_subscriptions() -> Option<Vec<ChannelCard>> {
+    account_cache().channels.clone()
+}
+
+/// Кэшированная лента подписок текущей сессии (без сетевых запросов).
+pub fn cached_subscription_feed() -> Option<SubscriptionFeedData> {
+    account_cache().feed.clone()
+}
 
 /// Сообщение «история записана на диск» (страницы могут игнорировать).
 #[derive(Debug)]
@@ -197,56 +314,499 @@ pub fn locale_for(lang: Lang) -> Locale {
 /// Запустить запрос в фоне. Возвращает номер; ответ придёт в `Page::on_message`.
 pub fn request(ctx: &PageContext<'_>, req: DataRequest) -> u64 {
     let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+    if let DataRequest::Streams(id) | DataRequest::StreamsFull(id) = &req {
+        let full = matches!(req, DataRequest::StreamsFull(_));
+        let id = id.clone();
+        let ex = extractor();
+        ctx.spawn_blocking(move || {
+            let result = if full {
+                ex.extract_full(&id)
+            } else {
+                ex.extract(&id)
+            }
+            .map(|r| DataResult::Streams(Box::new(r)));
+            note_engine_result(&ex, &result);
+            AppMessage::custom(DataReply {
+                ticket,
+                result: result.map_err(DataError::from),
+            })
+        });
+        return ticket;
+    }
+    let http = ctx.http_client().clone();
+    let lang = ctx.lang();
+    ctx.spawn(async move {
+        let result = run_async(http, lang, req).await;
+        AppMessage::custom(DataReply { ticket, result })
+    });
+    ticket
+}
+
+async fn run_async(
+    http: reqwest::Client,
+    lang: Lang,
+    req: DataRequest,
+) -> Result<DataResult, DataError> {
     match req {
-        DataRequest::Streams(id) => {
-            let ex = extractor();
-            ctx.spawn_blocking(move || {
-                let result = ex.extract(&id).map(|r| DataResult::Streams(Box::new(r)));
-                note_engine_result(&ex, &result);
-                AppMessage::custom(DataReply {
-                    ticket,
-                    result: result.map_err(DataError::from),
-                })
-            });
-            ticket
+        DataRequest::Search(q) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Feed(c.search(&q).await?))
         }
-        DataRequest::StreamsFull(id) => {
-            let ex = extractor();
-            ctx.spawn_blocking(move || {
-                let result = ex
-                    .extract_full(&id)
-                    .map(|r| DataResult::Streams(Box::new(r)));
-                note_engine_result(&ex, &result);
-                AppMessage::custom(DataReply {
-                    ticket,
-                    result: result.map_err(DataError::from),
-                })
-            });
-            ticket
+        DataRequest::Suggest(q) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Suggestions(c.suggest(&q).await?))
         }
-        other => {
-            let client = InnerTubeClient::new(ctx.http_client().clone(), locale_for(ctx.lang()));
-            ctx.spawn(async move {
-                let result = run(&client, other).await.map_err(DataError::from);
-                AppMessage::custom(DataReply { ticket, result })
-            });
-            ticket
+        DataRequest::Video(id) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Video(Box::new(c.video(&id).await?)))
+        }
+        DataRequest::Channel(id, tab) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Channel(Box::new(c.channel(&id, tab).await?)))
+        }
+        DataRequest::Playlist(id) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Playlist(Box::new(c.playlist(&id).await?)))
+        }
+        DataRequest::More(token) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Feed(c.continuation(&token).await?))
+        }
+        DataRequest::Streams(_) | DataRequest::StreamsFull(_) => {
+            unreachable!("Streams обрабатывается в request()")
+        }
+        DataRequest::Subscriptions => {
+            let session = require_signed_in()?;
+            let channels = fetch_all_subscriptions(&http, &session).await?;
+            Ok(DataResult::Subscriptions(channels))
+        }
+        DataRequest::SubscriptionFeed => {
+            let session = require_signed_in()?;
+            let feed = fetch_subscription_feed(&http, &session, lang).await?;
+            Ok(DataResult::SubscriptionFeed(feed))
+        }
+        DataRequest::Rating(video_id) => {
+            let session = require_signed_in()?;
+            let api = DataApi {
+                http: &http,
+                session: &session,
+            };
+            let rating = api.rating(&video_id).await.map_err(handle_auth_err)?;
+            Ok(DataResult::Rating(rating))
+        }
+        DataRequest::Rate(video_id, rating) => {
+            let session = require_signed_in()?;
+            let api = DataApi {
+                http: &http,
+                session: &session,
+            };
+            api.rate(&video_id, rating).await.map_err(handle_auth_err)?;
+            Ok(DataResult::Rated(rating))
+        }
+        DataRequest::StartDeviceFlow => {
+            let session =
+                account::session().ok_or_else(|| DataError::from(AuthError::NotConfigured))?;
+            let code = start_device_flow(&http, session.credentials(), SCOPE_YOUTUBE).await?;
+            Ok(DataResult::DeviceCode(code))
+        }
+        DataRequest::PollDeviceToken {
+            code,
+            interval_secs,
+        } => {
+            let session =
+                account::session().ok_or_else(|| DataError::from(AuthError::NotConfigured))?;
+            match poll_token(&http, session.credentials(), &code, interval_secs).await? {
+                PollOutcome::Pending => Ok(DataResult::DevicePoll(DevicePollResult::Pending)),
+                PollOutcome::SlowDown(next) => {
+                    Ok(DataResult::DevicePoll(DevicePollResult::SlowDown(next)))
+                }
+                PollOutcome::Granted(tokens) => {
+                    let sess_for_save = session.clone();
+                    tokio::task::spawn_blocking(move || sess_for_save.sign_in(tokens))
+                        .await
+                        .map_err(|e| DataError::from(AuthError::Storage(e.to_string())))??;
+                    invalidate_subscriptions_cache();
+                    platform::logging::info("auth: device flow sign-in completed");
+                    Ok(DataResult::DevicePoll(DevicePollResult::SignedIn))
+                }
+            }
+        }
+        DataRequest::SignOut => {
+            let session =
+                account::session().ok_or_else(|| DataError::from(AuthError::NotConfigured))?;
+            session.sign_out(&http).await?;
+            invalidate_subscriptions_cache();
+            platform::logging::info("auth: signed out");
+            Ok(DataResult::SignedOut)
         }
     }
 }
 
-async fn run(c: &InnerTubeClient, req: DataRequest) -> Result<DataResult, YtError> {
-    Ok(match req {
-        DataRequest::Search(q) => DataResult::Feed(c.search(&q).await?),
-        DataRequest::Suggest(q) => DataResult::Suggestions(c.suggest(&q).await?),
-        DataRequest::Video(id) => DataResult::Video(Box::new(c.video(&id).await?)),
-        DataRequest::Channel(id, tab) => DataResult::Channel(Box::new(c.channel(&id, tab).await?)),
-        DataRequest::Playlist(id) => DataResult::Playlist(Box::new(c.playlist(&id).await?)),
-        DataRequest::More(token) => DataResult::Feed(c.continuation(&token).await?),
-        DataRequest::Streams(_) | DataRequest::StreamsFull(_) => {
-            unreachable!("Streams обрабатывается в request()")
+fn require_signed_in() -> Result<Arc<AuthSession>, DataError> {
+    let session = account::session().ok_or_else(|| DataError::from(AuthError::NotConfigured))?;
+    if !session.is_signed_in() {
+        invalidate_subscriptions_cache();
+        return Err(DataError::from(AuthError::NeedsRelogin));
+    }
+    Ok(session)
+}
+
+fn handle_auth_err(err: AuthError) -> DataError {
+    if matches!(err, AuthError::NeedsRelogin) {
+        invalidate_subscriptions_cache();
+    }
+    DataError::from(err)
+}
+
+/// Загружает все страницы подписок через `DataApi::subscriptions` и кэширует их на сессию.
+async fn fetch_all_subscriptions(
+    http: &reqwest::Client,
+    session: &Arc<AuthSession>,
+) -> Result<Vec<ChannelCard>, DataError> {
+    if let Some(cached) = cached_subscriptions() {
+        return Ok(cached);
+    }
+    let _guard = subscriptions_fetch_lock().lock().await;
+    if let Some(cached) = cached_subscriptions() {
+        return Ok(cached);
+    }
+
+    let api = DataApi { http, session };
+    let mut all = Vec::new();
+    let mut seen = HashSet::new();
+    let mut page_token: Option<String> = None;
+
+    for _ in 0..MAX_SUBSCRIPTION_PAGES {
+        let page = api
+            .subscriptions(page_token.as_deref())
+            .await
+            .map_err(handle_auth_err)?;
+        for mut ch in page.items {
+            if all.len() >= MAX_SUBSCRIPTION_CHANNELS {
+                break;
+            }
+            if !ch.channel.id.is_empty() && seen.insert(ch.channel.id.clone()) {
+                // Гарантируем JPEG для WIC на Windows 8.1 (PLAN §4.4).
+                ch.channel.avatar_url = ch
+                    .channel
+                    .avatar_url
+                    .as_deref()
+                    .map(|u| yt_core::thumbs::avatar_jpeg(u, 112));
+                all.push(ch);
+            }
         }
-    })
+        if all.len() >= MAX_SUBSCRIPTION_CHANNELS {
+            break;
+        }
+        match page.continuation {
+            Some(next) if !next.is_empty() => page_token = Some(next),
+            _ => break,
+        }
+    }
+
+    platform::logging::info(&format!(
+        "subscriptions: loaded {} channels via Data API",
+        all.len()
+    ));
+    account_cache().channels = Some(all.clone());
+    Ok(all)
+}
+
+/// Собирает ленту новых видео подписок через RSS каналов (по 4 параллельно, без квоты),
+/// сливает по дате и оставляет `SUBSCRIPTION_FEED_LIMIT` (60) последних.
+async fn fetch_subscription_feed(
+    http: &reqwest::Client,
+    session: &Arc<AuthSession>,
+    lang: Lang,
+) -> Result<SubscriptionFeedData, DataError> {
+    if let Some(cached) = cached_subscription_feed() {
+        return Ok(cached);
+    }
+
+    let channels = fetch_all_subscriptions(http, session).await?;
+    let channels_count = channels.len();
+    if channels.is_empty() {
+        let empty = SubscriptionFeedData {
+            channels_count: 0,
+            videos: Vec::new(),
+        };
+        account_cache().feed = Some(empty.clone());
+        return Ok(empty);
+    }
+
+    let queue = Arc::new(Mutex::new(
+        channels
+            .into_iter()
+            .take(MAX_RSS_CHANNELS)
+            .collect::<VecDeque<_>>(),
+    ));
+    let collected: Arc<Mutex<Vec<RssMergedItem>>> = Arc::new(Mutex::new(Vec::new()));
+    let succeeded = Arc::new(AtomicUsize::new(0));
+    let last_net_error: Arc<Mutex<Option<YtError>>> = Arc::new(Mutex::new(None));
+
+    let worker_count = {
+        let qlen = queue.lock().map(|q| q.len()).unwrap_or(0);
+        MAX_RSS_CONCURRENCY.min(qlen).max(1)
+    };
+    let now_secs = now_unix() as i64;
+    let strings = metro_ui::strings(lang);
+    let locale = locale_for(lang);
+
+    let mut handles = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let queue = Arc::clone(&queue);
+        let collected = Arc::clone(&collected);
+        let succeeded = Arc::clone(&succeeded);
+        let last_net_error = Arc::clone(&last_net_error);
+        let client = InnerTubeClient::new(http.clone(), locale.clone());
+
+        handles.push(tokio::spawn(async move {
+            loop {
+                let next_ch = {
+                    let Ok(mut q) = queue.lock() else { break };
+                    q.pop_front()
+                };
+                let Some(ch) = next_ch else { break };
+
+                let rss_res =
+                    tokio::time::timeout(RSS_CHANNEL_TIMEOUT, client.rss(&ch.channel.id)).await;
+
+                match rss_res {
+                    Ok(Ok(feed)) => {
+                        succeeded.fetch_add(1, Ordering::Relaxed);
+                        let channel_name = if !ch.channel.name.is_empty() {
+                            ch.channel.name.clone()
+                        } else {
+                            feed.channel_title
+                        };
+                        let channel_ref = ChannelRef {
+                            id: ch.channel.id.clone(),
+                            name: channel_name,
+                            avatar_url: ch.channel.avatar_url.clone(),
+                        };
+                        let mut batch = Vec::with_capacity(feed.entries.len());
+                        for entry in feed.entries {
+                            batch.push(rss_entry_to_merged(entry, &channel_ref, now_secs, strings));
+                        }
+                        if let Ok(mut out) = collected.lock() {
+                            out.extend(batch);
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if matches!(e.kind, YtErrorKind::Network) {
+                            if let Ok(mut slot) = last_net_error.lock() {
+                                *slot = Some(e);
+                            }
+                        }
+                    }
+                    Err(_elapsed) => {
+                        if let Ok(mut slot) = last_net_error.lock() {
+                            slot.get_or_insert_with(|| {
+                                YtError::new(YtErrorKind::Network, "rss request timed out")
+                            });
+                        }
+                    }
+                }
+            }
+        }));
+    }
+
+    for h in handles {
+        let _ = h.await;
+    }
+
+    let ok_channels = succeeded.load(Ordering::Relaxed);
+    if ok_channels == 0 {
+        if let Some(err) = last_net_error.lock().ok().and_then(|mut g| g.take()) {
+            return Err(DataError::from(err));
+        }
+    }
+
+    let raw_items = collected
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    let videos = merge_rss_entries(raw_items, SUBSCRIPTION_FEED_LIMIT);
+    platform::logging::info(&format!(
+        "subscriptions_feed: channels={channels_count} rss_ok={ok_channels} videos={}",
+        videos.len()
+    ));
+
+    let data = SubscriptionFeedData {
+        channels_count,
+        videos,
+    };
+    account_cache().feed = Some(data.clone());
+    Ok(data)
+}
+
+#[derive(Debug, Clone)]
+struct RssMergedItem {
+    published_unix: i64,
+    published_raw: String,
+    card: VideoCard,
+}
+
+fn rss_entry_to_merged(
+    entry: RssEntry,
+    channel: &ChannelRef,
+    now_secs: i64,
+    s: &Strings,
+) -> RssMergedItem {
+    let ts = parse_rfc3339_unix(&entry.published).unwrap_or(0);
+    let views_text = entry
+        .views
+        .map(|v| format_rss_views(v, s))
+        .unwrap_or_default();
+    let published_text = format_rss_published(ts, &entry.published, now_secs, s);
+    RssMergedItem {
+        published_unix: ts,
+        published_raw: entry.published,
+        card: VideoCard {
+            id: entry.video_id,
+            title: entry.title,
+            channel: channel.clone(),
+            duration_text: String::new(),
+            views_text,
+            published_text,
+            is_live: false,
+        },
+    }
+}
+
+/// Сливает RSS-записи разных каналов по дате публикации (от новых к старым), убирает дубли по id и обрезает до `limit`.
+fn merge_rss_entries(items: Vec<RssMergedItem>, limit: usize) -> Vec<VideoCard> {
+    let mut by_id: HashMap<String, RssMergedItem> = HashMap::with_capacity(items.len());
+    for item in items {
+        if item.card.id.is_empty() {
+            continue;
+        }
+        match by_id.get(&item.card.id) {
+            Some(existing) if existing.published_unix >= item.published_unix => {}
+            _ => {
+                by_id.insert(item.card.id.clone(), item);
+            }
+        }
+    }
+    let mut merged: Vec<RssMergedItem> = by_id.into_values().collect();
+    merged.sort_by(|a, b| {
+        b.published_unix
+            .cmp(&a.published_unix)
+            .then_with(|| b.published_raw.cmp(&a.published_raw))
+            .then_with(|| a.card.id.cmp(&b.card.id))
+    });
+    merged.truncate(limit);
+    merged.into_iter().map(|i| i.card).collect()
+}
+
+/// Разбор RFC 3339 / ISO 8601 (`2026-12-15T18:30:05+00:00` или `Z`) в Unix-секунды UTC без сторонних крейтов.
+fn parse_rfc3339_unix(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 20 {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    let hour: i64 = s[11..13].parse().ok()?;
+    let min: i64 = s[14..16].parse().ok()?;
+    let sec: i64 = s[17..19].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+
+    // Пропускаем необязательные дробные секунды `.123456`.
+    let mut tz_part = &s[19..];
+    if let Some(rest) = tz_part.strip_prefix('.') {
+        let digits = rest.bytes().take_while(|c| c.is_ascii_digit()).count();
+        tz_part = &rest[digits..];
+    }
+
+    let tz_offset_secs: i64 = if tz_part.eq_ignore_ascii_case("Z") {
+        0
+    } else if tz_part.len() >= 6 && (tz_part.starts_with('+') || tz_part.starts_with('-')) {
+        let sign: i64 = if tz_part.starts_with('+') { 1 } else { -1 };
+        if tz_part.as_bytes()[3] != b':' {
+            return None;
+        }
+        let tz_h: i64 = tz_part[1..3].parse().ok()?;
+        let tz_m: i64 = tz_part[4..6].parse().ok()?;
+        if tz_h > 23 || tz_m > 59 {
+            return None;
+        }
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        return None;
+    };
+
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset_secs)
+}
+
+/// Алгоритм Ховарда Хиннанта: григорианская дата -> число дней от 1970-01-01.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn format_rss_views(views: u64, s: &Strings) -> String {
+    if views == 0 {
+        return String::new();
+    }
+    if views >= 1_000_000 {
+        let m = views as f64 / 1_000_000.0;
+        if m >= 10.0 {
+            format!("{:.0} {} {}", m, s.count_million, s.views_suffix)
+        } else {
+            format!("{:.1} {} {}", m, s.count_million, s.views_suffix)
+        }
+    } else if views >= 1_000 {
+        let k = views as f64 / 1_000.0;
+        if k >= 10.0 {
+            format!("{:.0} {} {}", k, s.count_thousand, s.views_suffix)
+        } else {
+            format!("{:.1} {} {}", k, s.count_thousand, s.views_suffix)
+        }
+    } else {
+        format!("{views} {}", s.views_suffix)
+    }
+}
+
+fn format_rss_published(published_unix: i64, raw: &str, now_secs: i64, s: &Strings) -> String {
+    if published_unix > 0 && now_secs >= published_unix {
+        let diff = now_secs - published_unix;
+        if diff < 60 {
+            return s.time_just_now.to_string();
+        }
+        if diff < 3600 {
+            return format!("{} {}", diff / 60, s.time_min_ago);
+        }
+        if diff < 86_400 {
+            return format!("{} {}", diff / 3600, s.time_hour_ago);
+        }
+        if diff < 30 * 86_400 {
+            return format!("{} {}", diff / 86_400, s.time_day_ago);
+        }
+    }
+    // Для более старых видео показываем дату `DD.MM.YYYY` из `YYYY-MM-DD…`.
+    if raw.len() >= 10 && raw.as_bytes()[4] == b'-' && raw.as_bytes()[7] == b'-' {
+        return format!("{}.{}.{}", &raw[8..10], &raw[5..7], &raw[0..4]);
+    }
+    String::new()
 }
 
 /// Учёт успехов/сбоев движка: после 3 сбоев подряд — откат на предыдущий yt-dlp (D-020).
@@ -419,5 +979,83 @@ mod tests {
         });
         assert!(take_reply(&msg, 4).is_none());
         assert!(take_reply(&msg, 5).is_some());
+    }
+
+    #[test]
+    fn parses_rfc3339_timestamps_with_timezones() {
+        assert_eq!(parse_rfc3339_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_unix("1970-01-01T00:00:00+00:00"), Some(0));
+        assert_eq!(
+            parse_rfc3339_unix("2026-12-16T12:00:00+02:00"),
+            parse_rfc3339_unix("2026-12-16T10:00:00Z")
+        );
+        assert_eq!(
+            parse_rfc3339_unix("2026-12-16T05:00:00-05:00"),
+            parse_rfc3339_unix("2026-12-16T10:00:00.500Z")
+        );
+        assert_eq!(parse_rfc3339_unix("not-a-date"), None);
+    }
+
+    #[test]
+    fn merges_rss_entries_sorted_deduped_and_capped_at_60() {
+        let s = metro_ui::strings(Lang::Ru);
+        let ch = ChannelRef {
+            id: "UC1".into(),
+            name: "Channel".into(),
+            avatar_url: None,
+        };
+        let mut items = Vec::new();
+        for i in 0..80u32 {
+            let day = (i % 28) + 1;
+            let hour = (i / 28) % 24;
+            let raw = format!("2026-12-{day:02}T{hour:02}:00:00+00:00");
+            items.push(rss_entry_to_merged(
+                RssEntry {
+                    video_id: format!("vid_{i:03}"),
+                    title: format!("Video {i}"),
+                    published: raw,
+                    thumbnail_url: String::new(),
+                    views: Some(1500),
+                    likes: None,
+                },
+                &ch,
+                parse_rfc3339_unix("2026-12-29T00:00:00Z").unwrap(),
+                s,
+            ));
+        }
+        // Добавляем дубль с более свежей датой.
+        items.push(rss_entry_to_merged(
+            RssEntry {
+                video_id: "vid_000".into(),
+                title: "Video 0 newer".into(),
+                published: "2026-12-30T10:00:00Z".into(),
+                thumbnail_url: String::new(),
+                views: Some(2_500_000),
+                likes: None,
+            },
+            &ch,
+            parse_rfc3339_unix("2026-12-30T11:00:00Z").unwrap(),
+            s,
+        ));
+
+        let merged = merge_rss_entries(items, SUBSCRIPTION_FEED_LIMIT);
+        assert_eq!(merged.len(), 60);
+        assert_eq!(merged[0].id, "vid_000");
+        assert_eq!(merged[0].title, "Video 0 newer");
+        assert!(merged[0].views_text.contains(s.count_million));
+        assert!(merged[0].published_text.contains(s.time_hour_ago));
+        // Дубли не должны попадать повторно.
+        assert_eq!(merged.iter().filter(|v| v.id == "vid_000").count(), 1);
+    }
+
+    #[test]
+    fn auth_error_maps_needs_relogin_flag() {
+        let e = DataError::from(AuthError::NeedsRelogin);
+        assert!(e.needs_relogin);
+        assert_eq!(e.l10n_key, "error_auth_relogin");
+
+        let q = DataError::from(AuthError::QuotaExceeded);
+        assert!(!q.needs_relogin);
+        assert_eq!(q.l10n_key, "error_quota_exceeded");
     }
 }
