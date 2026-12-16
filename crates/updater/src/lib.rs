@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub mod app_update;
+
 const RELEASES_API: &str =
     "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest";
 const DOWNLOAD_BASE: &str = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download";
@@ -338,7 +340,7 @@ impl EngineLayout {
 
 /// Общий клиент оболочки ограничен 20 с на запрос, а архив yt-dlp (~25 МБ) по слабому Wi‑Fi
 /// качается дольше — время задаём на каждый запрос отдельно.
-async fn get_capped(
+pub(crate) async fn get_capped(
     http: &reqwest::Client,
     url: &str,
     cap: usize,
@@ -387,7 +389,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unzip(bytes: &[u8], dest: &Path) -> Result<(), String> {
+pub(crate) fn unzip(bytes: &[u8], dest: &Path) -> Result<(), String> {
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
@@ -411,7 +413,7 @@ fn unzip(bytes: &[u8], dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find_dir_with(root: &Path, file: &str) -> Option<PathBuf> {
+pub(crate) fn find_dir_with(root: &Path, file: &str) -> Option<PathBuf> {
     if root.join(file).is_file() {
         return Some(root.to_path_buf());
     }

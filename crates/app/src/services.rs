@@ -1133,3 +1133,66 @@ mod tests {
         assert_eq!(q.l10n_key, "error_quota_exceeded");
     }
 }
+
+/// Итог проверки / загрузки обновления клиента.
+#[derive(Debug, Clone)]
+pub enum AppUpdateReply {
+    /// Новее нет.
+    UpToDate,
+    /// Найдена и уже скачана/распакована версия — можно предлагать «Перезапустить».
+    Ready(updater::app_update::ReleaseInfo),
+    /// Ошибка (только для лога; страницы молчат).
+    Failed(String),
+}
+
+static APP_UPDATE_STARTED: AtomicBool = AtomicBool::new(false);
+static APP_UPDATE_LAST_CHECK: AtomicU64 = AtomicU64::new(0);
+
+/// Раз в сутки (или `force`) проверить релизы GitHub и подготовить обновление в фоне.
+/// Ответ — `AppMessage::Custom(AppUpdateReply)`.
+pub fn maybe_check_app_update(ctx: &PageContext<'_>, force: bool) {
+    if !force {
+        if !settings().auto_update || APP_UPDATE_STARTED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let last = APP_UPDATE_LAST_CHECK.load(Ordering::Relaxed);
+        if now_unix().saturating_sub(last) < 24 * 3600 && last != 0 {
+            return;
+        }
+    }
+    APP_UPDATE_LAST_CHECK.store(now_unix(), Ordering::Relaxed);
+    let Some(up) = crate::app_update::updater() else {
+        return;
+    };
+    if !up.install_dir_writable() {
+        platform::logging::info("app update: program folder is read-only, skipping");
+        return;
+    }
+    let http = ctx.http_client().clone();
+    let channel = crate::app_update::channel();
+    let current = env!("YUTATE_VERSION").to_string();
+    ctx.spawn(async move {
+        let reply = match updater::app_update::check_latest(&http, &current, channel).await {
+            Ok(None) => AppUpdateReply::UpToDate,
+            Ok(Some(rel)) => {
+                if up.staged().map(|s| s.version) == Some(rel.version.clone()) {
+                    AppUpdateReply::Ready(rel)
+                } else {
+                    match up.download_and_stage(&http, &rel).await {
+                        Ok(_) => AppUpdateReply::Ready(rel),
+                        Err(e) => AppUpdateReply::Failed(e),
+                    }
+                }
+            }
+            Err(e) => AppUpdateReply::Failed(e),
+        };
+        match &reply {
+            AppUpdateReply::Ready(r) => {
+                platform::logging::info(&format!("app update: {} ready", r.version))
+            }
+            AppUpdateReply::Failed(e) => platform::logging::warn(&format!("app update: {e}")),
+            AppUpdateReply::UpToDate => {}
+        }
+        AppMessage::custom(reply)
+    });
+}

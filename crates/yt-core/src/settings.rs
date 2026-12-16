@@ -1,6 +1,6 @@
 //! Настройки пользователя (`%LOCALAPPDATA%\Yutate\settings.json`).
 //!
-//! Пока здесь только дополнения сообщества (Фаза 5); остальные настройки (качество, кодек,
+//! Пока здесь дополнения сообщества (Фаза 5) и обновления клиента; остальные настройки (качество, кодек,
 //! язык, тема) добавляются сюда же. Неизвестные и битые поля не роняют приложение:
 //! берётся значение по умолчанию, файл перезаписывается при следующем сохранении.
 
@@ -20,6 +20,10 @@ pub struct Settings {
     pub dearrow_titles: bool,
     /// Число дизлайков от Return YouTube Dislike (запрос по id видео — отдельный переключатель).
     pub show_dislikes: bool,
+    /// Проверять обновления клиента раз в сутки.
+    pub auto_update: bool,
+    /// Получать и предварительные выпуски.
+    pub prerelease_updates: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +32,8 @@ impl Default for Settings {
             sponsorblock: SponsorSettings::default(),
             dearrow_titles: true,
             show_dislikes: true,
+            auto_update: true,
+            prerelease_updates: false,
         }
     }
 }
@@ -45,6 +51,10 @@ struct FileFormat {
     dearrow_titles: Option<bool>,
     #[serde(default)]
     show_dislikes: Option<bool>,
+    #[serde(default)]
+    auto_update: Option<bool>,
+    #[serde(default)]
+    prerelease_updates: Option<bool>,
 }
 
 fn mode_name(m: SkipMode) -> &'static str {
@@ -85,6 +95,12 @@ impl Settings {
         if let Some(v) = f.show_dislikes {
             s.show_dislikes = v;
         }
+        if let Some(v) = f.auto_update {
+            s.auto_update = v;
+        }
+        if let Some(v) = f.prerelease_updates {
+            s.prerelease_updates = v;
+        }
         s
     }
 
@@ -105,6 +121,8 @@ impl Settings {
             sponsorblock_modes: modes,
             dearrow_titles: Some(self.dearrow_titles),
             show_dislikes: Some(self.show_dislikes),
+            auto_update: Some(self.auto_update),
+            prerelease_updates: Some(self.prerelease_updates),
         };
         serde_json::to_vec_pretty(&f).unwrap_or_default()
     }
@@ -140,6 +158,7 @@ mod tests {
         s.sponsorblock.set(Category::Intro, SkipMode::Auto);
         s.sponsorblock.enabled = false;
         s.show_dislikes = false;
+        s.prerelease_updates = true;
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back, s);
         assert_eq!(Settings::from_json(b"garbage"), Settings::default());

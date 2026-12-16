@@ -7,7 +7,9 @@
 //! - `--login` — вход в Google по коду (device flow), токены под DPAPI (0.7);
 //! - `--account-test [id видео]` — подписки, свои плейлисты, оценка видео через Data API;
 //! - `--logout` — выйти и отозвать токены;
-//! - `--extras-test [id видео]` — SponsorBlock, DeArrow, Return YouTube Dislike для одного видео.
+//! - `--extras-test [id видео]` — SponsorBlock, DeArrow, Return YouTube Dislike для одного видео;
+//! - `--app-update [--prerelease] [--apply]` — проверить релизы GitHub, скачать и подготовить
+//!   обновление клиента; с `--apply` — заменить файлы (без перезапуска).
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -39,6 +41,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "logout"
     } else if pos("--extras-test").is_some() {
         "extras-test"
+    } else if pos("--app-update").is_some() {
+        "app-update"
     } else {
         return None;
     };
@@ -77,6 +81,11 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
             app_version,
         ),
         "logout" => run_logout(app_version),
+        "app-update" => run_app_update(
+            pos("--prerelease").is_some(),
+            pos("--apply").is_some(),
+            app_version,
+        ),
         "extras-test" => run_extras_test(
             value("--extras-test").filter(|v| !v.starts_with("--")),
             app_version,
@@ -758,4 +767,83 @@ fn run_extras_test(video_id: Option<String>, app_version: &str) -> i32 {
         }
     }
     i32::from(failed > 0)
+}
+
+fn run_app_update(prerelease: bool, apply: bool, app_version: &str) -> i32 {
+    use updater::app_update::{check_latest, Channel};
+    let Some(up) = crate::app_update::updater() else {
+        println!("app_update ok=false err=no_exe_dir");
+        return 1;
+    };
+    println!(
+        "app_update current={app_version} install_dir={} writable={}",
+        up.install_dir.display(),
+        up.install_dir_writable()
+    );
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("app_update ok=false err={e}");
+            return 1;
+        }
+    };
+    let channel = if prerelease {
+        Channel::PreRelease
+    } else {
+        Channel::Stable
+    };
+    let rt = runtime();
+    let t = Instant::now();
+    let rel = match rt.block_on(check_latest(&http, app_version, channel)) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            println!(
+                "app_update ok=true up_to_date=true channel={channel:?} ms={}",
+                t.elapsed().as_millis()
+            );
+            return 0;
+        }
+        Err(e) => {
+            println!("app_update ok=false stage=check err={e}");
+            return 1;
+        }
+    };
+    println!(
+        "app_update found={} prerelease={} zip={} ms={}",
+        rel.version,
+        rel.prerelease,
+        rel.zip_name,
+        t.elapsed().as_millis()
+    );
+    let t = Instant::now();
+    let staged = match rt.block_on(up.download_and_stage(&http, &rel)) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("app_update ok=false stage=download err={e}");
+            return 1;
+        }
+    };
+    println!(
+        "app_update staged={} dir={} ms={}",
+        staged.version,
+        staged.dir.display(),
+        t.elapsed().as_millis()
+    );
+    if !apply {
+        println!("app_update ok=true applied=false (добавьте --apply, чтобы заменить файлы)");
+        return 0;
+    }
+    match up.apply(&staged) {
+        Ok(exe) => {
+            println!(
+                "app_update ok=true applied=true exe={} (старые файлы — *.old, удалятся при запуске новой версии)",
+                exe.display()
+            );
+            0
+        }
+        Err(e) => {
+            println!("app_update ok=false stage=apply err={e} (файлы возвращены)");
+            1
+        }
+    }
 }

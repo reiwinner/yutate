@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod account;
+mod app_update;
 mod cli_tools;
 mod hub_demo;
 mod l10n;
@@ -594,6 +595,8 @@ fn main() {
 
     // Заранее читаем `oauth.json` и DPAPI-токены до входа в цикл окна, чтобы UI-поток не трогал диск.
     let _ = account::session();
+    // После самообновления удаляем `*.old` в фоне.
+    app_update::cleanup_in_background();
 
     // Основной режим (Фаза 1, 1.B3/1.B4): однооконная оболочка Modern UI + реальные страницы YouTube.
     // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)
