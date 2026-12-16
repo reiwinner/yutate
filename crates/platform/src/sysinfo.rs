@@ -428,7 +428,9 @@ fn reg_read_sz(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
             return None;
         }
         let u16_slice: Vec<u16> = buf
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&ch| ch != 0)
             .collect();

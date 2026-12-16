@@ -91,7 +91,7 @@ pub fn get_dpi_for_monitor(hmonitor_raw: isize) -> u32 {
                 &mut dpi_x,
                 &mut dpi_y,
             );
-            if hr == S_OK && dpi_x >= 72 && dpi_x <= 480 {
+            if hr == S_OK && (72..=480).contains(&dpi_x) {
                 dpi_x
             } else {
                 96
