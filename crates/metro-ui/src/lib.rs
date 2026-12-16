@@ -6,6 +6,15 @@ mod player_window;
 pub use player_window::{
     run_player_window, PlayerCallbacks, PlayerHost, PlayerHudState, PlayerKey, PlayerWindowConfig,
 };
+pub mod hub;
+pub mod scroll;
+pub mod wic;
+
+pub use hub::{
+    run_hub_window, HubDecodedTile, HubOverlayLabels, HubRunMetrics, HubSectionSpec, HubTileSpec,
+    HubWindowConfig, MemorySnapshot, UiWakeHandle, TILE_THUMB_HEIGHT, TILE_THUMB_WIDTH,
+};
+pub use wic::{DecodedBitmap, WicDecoder};
 
 use std::cell::RefCell;
 
@@ -408,7 +417,7 @@ pub(crate) fn attach_swap_chain_target(
     Ok(())
 }
 
-fn create_d3d11_device(
+pub(crate) fn create_d3d11_device(
     force_warp: bool,
     max_feature_level_9_3: bool,
 ) -> Result<(ID3D11Device, D3D_DRIVER_TYPE, D3D_FEATURE_LEVEL), String> {

@@ -141,6 +141,7 @@ Commands:
       --max-feature-level=9_3  Pass --max-feature-level=9_3 (enabled by default)
       --no-max-feature-level   Disable default --max-feature-level=9_3
       --probe-net           Run headless --probe-net check (no window/screenshot)
+      --bench-scroll        Run hub inertial scroll FPS benchmark (--exit-after-ms 18000)
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
   ytdlp-probe [options]     Run Phase 0.3 yt-dlp + QuickJS probe over tests/videos.toml
@@ -266,6 +267,7 @@ fn main() -> ExitCode {
                     "--max-feature-level=9_3" => opts.max_feature_level_9_3 = true,
                     "--no-max-feature-level" => opts.max_feature_level_9_3 = false,
                     "--probe-net" => opts.probe_net = true,
+                    "--bench-scroll" => opts.bench_scroll = true,
                     "--no-restore" => opts.no_restore = true,
                     "--gui" => opts.gui = true,
                     other => {
