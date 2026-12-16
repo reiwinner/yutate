@@ -146,6 +146,10 @@ Commands:
       --legacy-hub          Run Phase 0.8 60-tile hub prototype (for A/B comparison)
       --cli=<args>          Run headless CLI mode with stdout/stderr saved to target/vm-run/yutate-cli.log
       --tools=<dir>         Copy local directory to tools\\ next to yutate.exe in VM
+      --oauth[=<file>]      Copy OAuth client JSON (default: oauth.local.json) to oauth.json next to yutate.exe in VM
+      --open-login          Open Google QR sign-in page on launch
+      --open-subscriptions  Open All Subscriptions page on launch (when signed in)
+      --exit-after-ms=<ms>  Override automatic exit timeout for GUI launch
       --no-restore          Do not restore snapshot before run
       --gui                 Start VM with GUI instead of headless
   ytdlp-probe [options]     Run Phase 0.3 yt-dlp + QuickJS probe over tests/videos.toml
@@ -287,6 +291,16 @@ fn main() -> ExitCode {
                             opts.tools = Some(PathBuf::from(s));
                         }
                     }
+                    "--oauth" => {
+                        opts.oauth = Some(root.join("oauth.local.json"));
+                    }
+                    "--open-login" => opts.open_login = true,
+                    "--open-subscriptions" => opts.open_subscriptions = true,
+                    "--exit-after-ms" => {
+                        if let Some(s) = it.next() {
+                            opts.exit_after_ms = s.parse::<u32>().ok();
+                        }
+                    }
                     other => {
                         if let Some(s) = other.strip_prefix("--snapshot=") {
                             opts.snapshot = s.to_string();
@@ -294,6 +308,10 @@ fn main() -> ExitCode {
                             opts.cli = Some(s.to_string());
                         } else if let Some(s) = other.strip_prefix("--tools=") {
                             opts.tools = Some(PathBuf::from(s));
+                        } else if let Some(s) = other.strip_prefix("--oauth=") {
+                            opts.oauth = Some(PathBuf::from(s));
+                        } else if let Some(s) = other.strip_prefix("--exit-after-ms=") {
+                            opts.exit_after_ms = s.parse::<u32>().ok();
                         }
                     }
                 }

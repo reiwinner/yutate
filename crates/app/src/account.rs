@@ -110,3 +110,48 @@ pub fn session() -> Option<Arc<AuthSession>> {
         })
         .clone()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yt_core::auth::{now_unix, Tokens, SCOPE_YOUTUBE};
+
+    #[test]
+    fn dpapi_file_store_persists_across_sessions_and_clears() {
+        let dir = std::env::temp_dir().join(format!("yutate-dpapi-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("account.bin");
+        let creds = ClientCredentials {
+            client_id: "test-client-id".into(),
+            client_secret: "test-secret".into(),
+        };
+
+        let s1 = AuthSession::new(creds.clone(), Box::new(DpapiFileStore::new(path.clone())));
+        assert!(!s1.is_signed_in());
+        s1.sign_in(Tokens {
+            access_token: "test_access".into(),
+            refresh_token: "test_refresh".into(),
+            expires_at: now_unix() + 3600,
+            scope: SCOPE_YOUTUBE.into(),
+        })
+        .expect("dpapi save");
+        assert!(s1.is_signed_in());
+        assert!(path.exists());
+        // Сырые токены не должны лежать на диске открытым текстом.
+        let raw = fs::read(&path).expect("read encrypted blob");
+        assert!(!raw.windows(11).any(|w| w == b"test_access"));
+        assert!(!raw.windows(12).any(|w| w == b"test_refresh"));
+
+        // Имитация перезапуска: новый AuthSession читает тот же файл под DPAPI.
+        let s2 = AuthSession::new(creds.clone(), Box::new(DpapiFileStore::new(path.clone())));
+        assert!(s2.is_signed_in());
+
+        // Очистка файла при выходе.
+        DpapiFileStore::new(path.clone()).clear().expect("clear");
+        assert!(!path.exists());
+        let s3 = AuthSession::new(creds, Box::new(DpapiFileStore::new(path)));
+        assert!(!s3.is_signed_in());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

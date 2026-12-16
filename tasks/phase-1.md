@@ -318,7 +318,7 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - Для A3: `VideoStubPage` заменить настоящей страницей (переиспользовать её разметку «Далее» и запись истории), плеер — `media::Player`, HUD — `hud_logic`.
 
 ### 1.B4. Аккаунт: экран входа с QR-кодом и лента подписок (после подарка не блокирует)
-Статус: ready
+Статус: review
 Поток: Б. Ветка `t/1.b4-account` от main.
 Зачем: вход в Google (0.7 готов на уровне данных и CLI) и подписки — без них клиент не заменяет официальный.
 Сделать:
@@ -328,6 +328,55 @@ pub struct VideoSurfaceHost { /* set_swapchain_handle(HANDLE), set_rect(Rect), s
 - «Выйти» (с подтверждением) → `AuthSession::sign_out`.
 - Ошибки — `error_text` (ключи `error_auth_*`, `error_quota_exceeded` уже есть). `NeedsRelogin` → снова экран входа.
 Приёмка: в ВМ и на ноутбуке вход тестовым аккаунтом по QR/коду, лента подписок, выход; токен переживает перезапуск; снимки экрана; `oauth.json` не попадает в git и логи.
+
+**Handoff (1.B4, поток Б, ветка `t/1.b4-account`, 2026-12-16):**
+- **Что сделано (0 новых `unsafe`, файл `pages/video_stub.rs` не тронут, кнопка «Нравится» на странице видео не добавлялась):**
+  - `crates/app/src/services.rs`:
+    - Добавлены запросы через `account::session()`: `DataRequest::Subscriptions`, `DataRequest::SubscriptionFeed`, `DataRequest::Rating(String)`, `DataRequest::Rate(String, Rating)`, а также `StartDeviceFlow`, `PollDeviceToken`, `SignOut` (ответы `DataResult::Subscriptions`, `SubscriptionFeed(SubscriptionFeedData)`, `Rating`, `Rated`, `DeviceCode`, `DevicePoll(DevicePollResult)`, `SignedOut`);
+    - `DataError` расширен полем `needs_relogin: bool` и `From<AuthError>` (ошибки идут через `ctx.strings().error_text(e.l10n_key)`);
+    - `DataRequest::Subscriptions` собирает все страницы `DataApi::subscriptions` (с кэшем на сессию, дедупликацией по `channel.id`, приведением аватарок к JPEG через `yt_core::thumbs::avatar_jpeg` и сериализацией параллельных запросов через `tokio::sync::Mutex`);
+    - `DataRequest::SubscriptionFeed` использует кэшированный список каналов и опрашивает `InnerTubeClient::rss` ровно по 4 параллельных воркера (без квоты Data API, с таймаутом 8 с на канал), парсит RFC 3339 с часовыми поясами, сливает по дате публикации (от новых к старым, без дублей) и оставляет до 60 последних видео;
+    - При `PollOutcome::Granted` сохранение токенов через DPAPI (`session.sign_in`) выполняется в `tokio::task::spawn_blocking`, чтобы UI-поток никогда не трогал диск; `SignOut` вызывает `AuthSession::sign_out` и очищает кэш подписок.
+  - `crates/app/src/pages/login.rs` (`LoginPage`):
+    - Экран входа в стиле Windows 8.1 Modern UI: QR-код на `DeviceCode::qr_url()` (`qrcodegen 1.8.0`, ECC Medium, матрица предвычисляется один раз и рисуется модулями через Direct2D с привязкой к сетке физических пикселей, склейкой горизонтальных серий и тихой зоной ровно 4 модуля), короткий адрес `google.com/device`, крупный код `user_code` (`TextStyle::PageTitle`), таймер «Код действует N мин», фоновый опрос `PollDeviceToken` с учётом `SlowDown` и допуском до 3 кратковременных сетевых сбоев, кнопка «Отмена», экран «Вы вошли» с автовозвратом, ошибки через `error_text`.
+  - `crates/app/src/pages/subscriptions.rs` (`SubscriptionsPage`):
+    - Страница «Все подписки»: виртуализированный список каналов (`VerticalList<ChannelCard>`) с JPEG-аватарками (`ImageCache` + фоллбэк-монограмма), числом каналов, кнопкой «Обновить» (и в панели команд), переходом по клику на `ChannelPage` (1.B3) и перенаправлением на `LoginPage` при `NeedsRelogin`.
+  - `crates/app/src/pages/home.rs` (`HomePage`):
+    - В панели команд: «Войти» (видна только если `account::session().is_some()` и вход не выполнен), либо «Обновить» и «Выйти» при входе;
+    - При входе на главной показываются вкладки-pivot «Подписки» (до 60 последних видео из RSS в общей `HorizontalTileGrid`) и «Недавно просмотренные» + кнопка «Все подписки ›» → `SubscriptionsPage`; при `NeedsRelogin` — тост и переход на `LoginPage`;
+    - «Выйти» открывает подтверждение в стиле Windows 8.1 (`MessageDialog` поверх страницы, Esc/клик снаружи отменяют) → `DataRequest::SignOut` → тост и возврат к виду без входа;
+    - Режим `--shell-selftest` сохранён без регрессий (игнорирует локальный аккаунт хоста для детерминизма 1.B3).
+  - `crates/metro-ui/src/l10n.rs`: добавлены все строки экрана входа, подписок, подтверждения выхода и форматирования дат/просмотров RSS для RU, EN и UK.
+  - `crates/app/src/main.rs` и `crates/app/src/account.rs`: предзагрузка `account::session()` до старта цикла сообщений (UI-поток не читает диск), вспомогательные флаги `--open-login` / `--open-subscriptions` для проверок, юнит-тест `dpapi_file_store_persists_across_sessions_and_clears`.
+  - `xtask/src/vm_run.rs` и `xtask/src/main.rs`: добавлены флаги `--oauth[=<файл>]` (копирует `oauth.local.json` в `C:\Users\<user>\oauth.json` рядом с `yutate.exe` в ВМ без вывода содержимого), `--open-login`, `--open-subscriptions`, `--exit-after-ms=<мс>`.
+- **Зависимости и системные DLL (AGENTS.md, правила 5 и 11):**
+  - Добавлен 1 разрешённый оркестратором крейт: `qrcodegen 1.8.0` (чистый Rust, **0 транзитивных зависимостей**, лицензия **`MIT`**, размер `.crate` **15 014 Б ≈ 14,7 КиБ**, собирается из коробки на `i686-win7-windows-msvc` `+crt-static`). В `crates/app/Cargo.toml` также явно указана уже используемая в workspace фича `tokio/sync`.
+  - **0 новых системных DLL:** `cargo xtask deps-check` (debug и release) **13/13 PASS** (`advapi32`, `bcrypt`, `d2d1`, `d3d11`, `dcomp`, `dwrite`, `kernel32`, `mfplat`, `ntdll`, `ole32`, `oleaut32`, `user32`, `ws2_32`); белый список `xtask/allowed-dlls.txt` не менялся.
+  - Размер `yutate.exe` (`i686-win7-windows-msvc`, `+crt-static`, release): **4 755 968 Б (~4,54 МиБ)** (бюджет ≤ 15 МиБ).
+- **Оценка памяти новых структур (правило 4):**
+  - `AccountCache` (кэш сессии): до `MAX_SUBSCRIPTION_CHANNELS = 1000` `ChannelCard` (лимит `MAX_SUBSCRIPTION_PAGES = 20` страниц, типично 10–100 каналов ≈ 5–30 КиБ, потолок ≤ 300 КиБ) + до `SUBSCRIPTION_FEED_LIMIT = 60` `VideoCard` (≤ 25 КиБ).
+  - Временный буфер сборки RSS: до `MAX_RSS_CHANNELS = 250` каналов × 15 записей = до 3 750 временных структур (~600 КиБ пик на время слияния, затем обрезается до 60).
+  - `QrMatrix`: `33×33` байт ≈ **1,1 КиБ** (вычисляется один раз при получении кода).
+  - `HomePage` переиспользует одну общую `HorizontalTileGrid` для вкладок «Подписки» и «Недавно просмотренные» (не удваивает пул поверхностей DirectComposition).
+- **Как проверено (команды и цифры):**
+  - `cargo xtask check`: **PASS** (`fmt`, `clippy --workspace --all-targets -- -D warnings`, **138/138 тестов** — включая 21 в `app` с новыми тестами QR-кода, форматирования URL/таймера, разбора RFC 3339, слияния/дедупликации/лимита 60 RSS, `NeedsRelogin` и DPAPI-персистентности между сеансами, 13 `media`, 23 `metro-ui`, 11 `platform`, 4 `updater`, 7 `xtask`, 53 `yt-core`, 6 фикстур InnerTube; сборка `i686-win7-windows-msvc` + `deps-check` 13/13).
+  - `cargo xtask build --release` + `cargo xtask deps-check --release`: **PASS** (4,54 МиБ, 13/13 DLL).
+  - **Стенд C (ноутбук, `i686-win7` release, `--max-feature-level=9_3`, с сохранённым DPAPI-токеном тестового аккаунта — подтверждает сохранение токена после перезапуска):**
+    - `yutate.exe --account-test`: `subscriptions ok=true first_page=0 ms=256`, `playlists ok=true count=0 ms=211`, `rating ok=true video=dQw4w9WgXcQ rating=none` ✅.
+    - Главная при входе (`screenshot-host-signedin-home.png`): автоматическая расшифровка DPAPI-токена после перезапуска, `subscriptions: loaded 0 channels via Data API`, вкладки «Подписки» / «Недавно просмотренные (2)» и кнопка «Все подписки ›», WS **46,78 МиБ**, `avg_draw_ms = 0,01 мс` ✅.
+    - «Все подписки» (`screenshot-host-subscriptions.png`): заголовок «Все подписки», «Каналов: 0», кнопка «Обновить», WS **46,80 МиБ** ✅.
+    - Экран входа (`--open-login`): реальный запрос Google `device/code`, `login_screen_ready qr_size=33 expires_s=1800 interval_s=5`, WS **47,88 МиБ**, **60,42 к/с** ✅.
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry Enterprise x86, 1366×768, `--max-feature-level=9_3`, снимок «чистая Industry x86» не менялся, с атомарной блокировкой `C:\agent-projects\test-myt.lock`):**
+    - `cargo xtask vm-run --release --oauth --open-login`: `oauth.local.json` скопирован как `C:\Users\user\oauth.json`, реальный ответ Google `device/code` → `login_screen_ready qr_size=33 expires_s=1800 interval_s=5`, WS **23,05 → 27,66 МиБ**, Commit **9,33 МиБ**, **57,40 к/с** (`avg_draw_ms = 0,01 мс`), чистое завершение; снимок `target/vm-run/screenshot-login.png` проверен визуально (чёткий QR-код с тихой зоной 4 модуля, `google.com/device`, крупный код, спиннер + «Код действует 30 мин», «Отмена`) ✅.
+    - `cargo xtask vm-run --release --oauth --no-restore --cli="--account-test"`: подтверждено чтение `oauth.json` рядом с `yutate.exe` (`err=not_signed_in`, а не `not_configured`) ✅.
+    - `cargo xtask vm-run --release --oauth --no-restore --shell-selftest`: **PASS** (`suggest=8 search=20 load_more=39 ch_videos=30 ch_playlists=9 playlist=14 history=1`, WS **55,39 МиБ**, пик **65,76 МиБ**, **47,87 к/с**, 0 ошибок декода) — регрессий в 1.B3 нет ✅.
+  - **Проверка секретов:** `oauth.local.json` в `.gitignore` (в `git status` не попадает), по всем логам `target/vm-run/*.log` поиск `GOCSPX`/`ya29.`/`1//`/`client_secret`/`refresh_token`/`access_token` дал 0 совпадений ✅.
+- **Что требует участия владельца (не выполнено автоматически):**
+  - В ВМ `test-myt` живое подтверждение кода на странице Google (`google.com/device`) требует входа владельца в тестовый аккаунт Google в браузере (и для проверки непустой ленты подписок тестовый аккаунт сейчас имеет 0 подписок — стоит подписаться на 2–3 канала на YouTube). Также на ноутбуке реальный `SignOut` не запускался намеренно, чтобы не отозвать действующий refresh-токен владельца.
+  - Команды для быстрой живой проверки владельцем в ВМ (при свободной `test-myt.lock`):
+    1. `cargo xtask vm-run --release --oauth --open-login --gui --exit-after-ms=600000` — откроет экран с QR-кодом и кодом в окне ВМ на 10 мин; подтвердить тестовым аккаунтом на `google.com/device` (или по QR) → увидеть «Вы вошли», возврат на главную и загрузку ленты «Подписки» + страницу «Все подписки».
+    2. `cargo xtask vm-run --release --oauth --no-restore --gui --exit-after-ms=120000` — перезапуск приложения в ВМ: убедиться, что токен пережил перезапуск (сразу открывается вкладка «Подписки»), открыть панель команд (`…` или правый клик) → «Выйти» → подтвердить.
+- **Bundle для оркестратора:** `C:\agent-projects\youteight-b\target\b4.bundle` (`git bundle create target\b4.bundle origin/main..t/1.b4-account`).
 
 ### 1.C1. Упаковка и релиз-кандидат
 Статус: in-progress (готово: `.github/workflows/release.yml` — сборка, qjs, yt-dlp nightly с SHA256, app-local UCRT, zip, публикация по тегу; `docs/release/README-ru.txt`. Осталось: прогон на чистой ВМ, сверить README с реальным интерфейсом)

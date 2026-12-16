@@ -54,6 +54,8 @@ struct CliArgs {
     bench_scroll: bool,
     shell_selftest: bool,
     shell_selftest_demo: bool,
+    open_login: bool,
+    open_subscriptions: bool,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -148,6 +150,8 @@ impl CliArgs {
                 "--bench-scroll" => args.bench_scroll = true,
                 "--shell-selftest" => args.shell_selftest = true,
                 "--shell-selftest-demo" => args.shell_selftest_demo = true,
+                "--open-login" => args.open_login = true,
+                "--open-subscriptions" => args.open_subscriptions = true,
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -578,7 +582,10 @@ fn main() {
         return;
     }
 
-    // Основной режим (Фаза 1, 1.B3): однооконная оболочка Modern UI + реальные страницы YouTube.
+    // Заранее читаем `oauth.json` и DPAPI-токены до входа в цикл окна, чтобы UI-поток не трогал диск.
+    let _ = account::session();
+
+    // Основной режим (Фаза 1, 1.B3/1.B4): однооконная оболочка Modern UI + реальные страницы YouTube.
     // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)
     // доступны только за `--shell-selftest-demo` или `--bench-scroll`.
     let shell_config = ShellConfig {
@@ -602,7 +609,14 @@ fn main() {
         ))
     } else {
         let selftest = cli.shell_selftest.then(LiveSelftest::new);
-        Box::new(HomePage::new(s, selftest))
+        let mut home = HomePage::new(s, selftest);
+        if cli.open_login {
+            home = home.with_open_login();
+        }
+        if cli.open_subscriptions {
+            home = home.with_open_subscriptions();
+        }
+        Box::new(home)
     };
 
     let result = run_shell(shell_config, initial_page, |first| {
@@ -690,6 +704,8 @@ mod tests {
             "--bench-scroll",
             "--shell-selftest",
             "--shell-selftest-demo",
+            "--open-login",
+            "--open-subscriptions",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -718,6 +734,8 @@ mod tests {
         assert!(cli.bench_scroll);
         assert!(cli.shell_selftest);
         assert!(cli.shell_selftest_demo);
+        assert!(cli.open_login);
+        assert!(cli.open_subscriptions);
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }

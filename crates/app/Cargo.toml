@@ -15,10 +15,11 @@ metro-ui = { path = "../metro-ui" }
 platform = { path = "../platform" }
 yt-core = { path = "../yt-core" }
 updater = { path = "../updater" }
+qrcodegen = "1.8"
 reqwest = { workspace = true }
 rustls = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 webpki-roots = { workspace = true }
 
 [build-dependencies]
