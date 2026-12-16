@@ -1,6 +1,12 @@
 //! Лёгкое окно Win32 с отрисовкой Direct3D 11 + Direct2D + DirectWrite + DirectComposition.
 //! Все используемые Win32/COM API имеют минимальную целевую ОС не выше Windows 8.1.
 
+mod player_window;
+
+pub use player_window::{
+    run_player_window, PlayerCallbacks, PlayerHost, PlayerHudState, PlayerKey, PlayerWindowConfig,
+};
+
 use std::cell::RefCell;
 
 use windows::core::{w, Interface, PCWSTR};
@@ -374,7 +380,7 @@ impl Renderer {
     }
 }
 
-fn attach_swap_chain_target(
+pub(crate) fn attach_swap_chain_target(
     d2d_context: &ID2D1DeviceContext,
     swap_chain: &IDXGISwapChain1,
 ) -> Result<(), String> {
@@ -457,7 +463,7 @@ fn create_d3d11_device(
     Err(format!("D3D11CreateDevice failed: {last_err}"))
 }
 
-fn driver_type_name(driver: D3D_DRIVER_TYPE) -> &'static str {
+pub(crate) fn driver_type_name(driver: D3D_DRIVER_TYPE) -> &'static str {
     if driver == D3D_DRIVER_TYPE_WARP {
         "WARP"
     } else if driver == D3D_DRIVER_TYPE_HARDWARE {
@@ -467,7 +473,7 @@ fn driver_type_name(driver: D3D_DRIVER_TYPE) -> &'static str {
     }
 }
 
-fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
+pub(crate) fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
     match level {
         D3D_FEATURE_LEVEL_11_1 => "11_1",
         D3D_FEATURE_LEVEL_11_0 => "11_0",
@@ -478,7 +484,7 @@ fn feature_level_name(level: D3D_FEATURE_LEVEL) -> &'static str {
     }
 }
 
-fn get_client_size(hwnd: HWND) -> (u32, u32) {
+pub(crate) fn get_client_size(hwnd: HWND) -> (u32, u32) {
     let mut rect = RECT::default();
     // SAFETY: `hwnd` валиден, `rect` валиден.
     let _ = unsafe { GetClientRect(hwnd, &mut rect) };

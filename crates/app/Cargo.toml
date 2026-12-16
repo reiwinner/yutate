@@ -9,6 +9,7 @@ name = "yutate"
 path = "src/main.rs"
 
 [dependencies]
+media = { path = "../media" }
 metro-ui = { path = "../metro-ui" }
 platform = { path = "../platform" }
 reqwest = { workspace = true }

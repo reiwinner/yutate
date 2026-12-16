@@ -188,7 +188,7 @@ Handoff:
 Ревью:
 
 ### 0.4. Плеер: готовый файл (itag 18)
-Статус: ready (после 0.1 и 0.3)
+Статус: review
 Зачем: проверить базовый путь Media Foundation на 8.1 (D-004).
 Сделать:
 - В окне из 0.1: `IMFMediaEngine` в режиме DXGI (`MFCreateDXGIDeviceManager`), вывод кадров в визуал DirectComposition.
@@ -199,6 +199,32 @@ Handoff:
 - играет на стенде A (программный декод) и на стенде B (DXVA), в том числе с `--max-feature-level=9_3`;
 - цифры — в отчёте.
 Handoff:
+- **Что сделано:**
+  - В `crates/media` (`crates/media/src/lib.rs`, `Cargo.toml`) реализован `MediaEnginePlayer`: `MFStartup`/`MFShutdown` (RAII с правильным порядком освобождения COM до `MFShutdown`), `ID3D10Multithread::SetMultithreadProtected(TRUE)`, `MFCreateDXGIDeviceManager` + `ResetDevice`, `CoCreateInstance(CLSID_MFMediaEngineClassFactory)`, `IMFMediaEngine` + `IMFMediaEngineEx::EnableWindowlessSwapchainMode(TRUE)`, неблокирующий `IMFMediaEngineNotify` → `mpsc::Sender` + пробуждение UI-потока, `SetSource`, `Play`/`Pause`/`toggle_play_pause`, `seek_relative`/`seek_to`, `UpdateVideoStream`, `GetVideoSwapchainHandle` (без `CloseHandle` — владеет MF), `GetStatistics` (чтение `PROPVARIANT` напрямую без `propsys.dll`). Добавлены 3 юнит-теста.
+  - В `crates/metro-ui` (`crates/metro-ui/src/player_window.rs`, `lib.rs`) добавлено окно плеера `run_player_window` на DirectComposition: дерево `root_visual` → нижний `video_visual` (`IDCompositionDevice::CreateSurfaceFromHandle`) + верхний прозрачный `overlay_visual` (Direct2D/DirectWrite Metro-HUD + полоса прогресса), попытка `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` на Hardware с откатом при `--warp`/неподдержке, обработка `WM_APP+1` (`PostMessageW`), клавиатура (`Space`, `←`/`→`, `Esc`), таймер обновления HUD (500 мс). Окно-«привет» 0.1 сохранено без изменений.
+  - В `crates/platform` (`crates/platform/src/lib.rs`) добавлен `CpuUsageSampler` (`GetProcessTimes` + `GetSystemInfo`, только `kernel32.dll`, Windows XP+) с юнит-тестом.
+  - В `crates/app` (`crates/app/src/player_file.rs`, `l10n.rs`, `main.rs`) добавлены CLI-флаги `--play-url`, `--play-url-file`, `--seek-after-ms`, локализация строк плеера (RU/EN/UK, правило 9), очистка query-параметров URL перед логированием (правило 6), логирование `player_stats` и `player_summary`. Весь `unsafe` остаётся только в `media`, `metro-ui` и `platform` с `// SAFETY:`.
+  - Отчёт с таблицей замеров и выводами записан в `docs/phase0/0.4.md`.
+- **Зависимости (правило 5):** новых крейтов нет (включены только доп. features уже используемого `windows 0.58`: `implement`, `Win32_Media_MediaFoundation`, `Win32_Graphics_Direct3D10`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_System_SystemInformation`). Прирост release `yutate.exe`: **+106 496 байт (+104 КБ)**, итоговый размер **2 671 616 байт (~2.55 МиБ)**.
+- **Новые системные DLL (для `xtask/allowed-dlls.txt`, файл не менялся):**
+  - Ровно **1 новая системная DLL Windows 8.1** (всего 13 DLL = 12 из 0.2 + 1):
+    1. `mfplat.dll` (Windows Vista / 8+): ровно 4 функции — `MFStartup` (Vista+), `MFShutdown` (Vista+), `MFCreateAttributes` (Vista+), `MFCreateDXGIDeviceManager` (Windows 8+).
+  - `propsys.dll`, `vcruntime*`, `api-ms-win-crt-*` и Win10+ API отсутствуют.
+- **Оценка памяти новых структур (правило 4):** `MediaEnginePlayer` + `PlayerHost` держат только COM-указатели и 2 буфера swap chain HUD (`1350×729×4×2 ≈ 7.5 МиБ` видеопамяти); буферизацией и декодом управляет Media Engine (~30 МиБ в ВМ 8.1 поверх окна). Итоговый пик Working Set в ВМ 8.1 — **59.8 МиБ** (Commit **35.8 МиБ**), на Windows 11 — **89.1 МиБ** (`9_3` DXVA) / **128.2 МиБ** (WARP).
+- **Проверки и цифры (подробно — `docs/phase0/0.4.md`):**
+  - `cargo fmt --all -- --check`: **PASS**; `cargo clippy --workspace --all-targets -- -D warnings`: **PASS**; `cargo test --workspace`: **PASS** (17 тестов: 6 `app`, 3 `media`, 1 `platform`, 7 `xtask`); `cargo xtask build` и `build --release`: **PASS**; `deps-check` падает только на 1 новой системной DLL (`mfplat.dll`).
+  - **Стенд C (Windows 11, `YE7VzlLtp-4` `itag 18` 640×360@24):**
+    - Hardware `11_1` (`video_support=true`): `FirstFrame=574 мс`, `193/0` кадров (**0.00%** drop), `23.0 fps`, CPU ср. `0.5%`, WS `89.2 МиБ`, `Seeked` OK.
+    - Hardware `9_3` (`--max-feature-level=9_3`, `video_support=true`): `FirstFrame=317 мс`, `193/0` (**0.00%** drop), `23.0 fps`, CPU ср. `0.3%`, WS `89.1 МиБ`, `Seeked` OK.
+    - WARP `9_3` (`--warp --max-feature-level=9_3`): `FirstFrame=336 мс`, `196/0` (**0.00%** drop), `24.0 fps`, CPU ср. `2.5%`, WS `128.2 МиБ`, `Seeked` OK.
+  - **Стенд A (ВМ `test-myt`, Windows Embedded 8.1 Industry x86, эталонный снимок не менялся):**
+    - Прямой `SetSource("https://...googlevideo.com/...")` сработал на Windows 8.1 x86.
+    - `--max-feature-level=9_3` и `--warp --max-feature-level=9_3`: на скриншотах чётко видны декодированные кадры Big Buck Bunny + прозрачный Metro-HUD, работают `Space` (пауза/пуск), `→` (+10 с) и `auto_seek` (60 с), пик ОЗУ **59.8 МиБ WS / 35.8 МиБ Commit**. Программный декод+масштабирование в ВМ без 3D ожидаемо пропускает ~40–50% кадров.
+- **Отложено:**
+  - Замер аппаратного DXVA-декодирования на стенде B (Dell E6530 с Windows 8.1 32-bit «как Atom» не готов).
+- **Предложения к плану / на будущее:**
+  - Добавить `mfplat.dll` в `xtask/allowed-dlls.txt`.
+  - В Фазе 1 размер окна по умолчанию брать из `SPI_GETWORKAREA` (при 1366×768 в `(0,0)` нижние ~30 пкс перекрываются панелью задач Windows 8.1).
 Ревью:
 
 ### 0.5. Плеер: DASH 720p через MSE

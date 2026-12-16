@@ -2,24 +2,40 @@
 
 mod l10n;
 mod net_probe;
+mod player_file;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
 use metro_ui::{run_hello_window, HelloWindowConfig};
+use player_file::FilePlayerArgs;
 
 const APP_VERSION: &str = env!("YUTATE_VERSION");
 const DEFAULT_WIDTH: i32 = 1366;
 const DEFAULT_HEIGHT: i32 = 768;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 struct CliArgs {
     warp: bool,
     max_feature_level_9_3: bool,
     probe_net: bool,
+    play_url: Option<String>,
+    play_url_file: Option<PathBuf>,
+    seek_after: Option<(u32, f64)>,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
+}
+
+fn parse_seek_after(raw: &str) -> Option<(u32, f64)> {
+    let (ms_s, sec_s) = raw.split_once(':')?;
+    let ms = ms_s.parse::<u32>().ok()?;
+    let sec = sec_s.parse::<f64>().ok()?;
+    if sec.is_finite() && sec >= 0.0 {
+        Some((ms, sec))
+    } else {
+        None
+    }
 }
 
 impl CliArgs {
@@ -36,6 +52,21 @@ impl CliArgs {
                 "--warp" => args.warp = true,
                 "--max-feature-level=9_3" => args.max_feature_level_9_3 = true,
                 "--probe-net" => args.probe_net = true,
+                "--play-url" => {
+                    if let Some(u) = it.next() {
+                        args.play_url = Some(u.as_ref().to_string());
+                    }
+                }
+                "--play-url-file" => {
+                    if let Some(p) = it.next() {
+                        args.play_url_file = Some(PathBuf::from(p.as_ref()));
+                    }
+                }
+                "--seek-after-ms" => {
+                    if let Some(v) = it.next() {
+                        args.seek_after = parse_seek_after(v.as_ref());
+                    }
+                }
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -51,6 +82,12 @@ impl CliArgs {
                         args.log_file = Some(PathBuf::from(p));
                     } else if let Some(v) = arg.strip_prefix("--exit-after-ms=") {
                         args.exit_after_ms = v.parse::<u32>().ok();
+                    } else if let Some(u) = arg.strip_prefix("--play-url=") {
+                        args.play_url = Some(u.to_string());
+                    } else if let Some(p) = arg.strip_prefix("--play-url-file=") {
+                        args.play_url_file = Some(PathBuf::from(p));
+                    } else if let Some(v) = arg.strip_prefix("--seek-after-ms=") {
+                        args.seek_after = parse_seek_after(v);
                     }
                 }
             }
@@ -59,7 +96,7 @@ impl CliArgs {
     }
 }
 
-struct SimpleLogger {
+pub(crate) struct SimpleLogger {
     path: Option<PathBuf>,
 }
 
@@ -75,7 +112,7 @@ impl SimpleLogger {
         Self { path }
     }
 
-    fn log(&self, line: &str) {
+    pub(crate) fn log(&self, line: &str) {
         if let Some(p) = &self.path {
             if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(p) {
                 let _ = writeln!(file, "{line}");
@@ -87,6 +124,25 @@ impl SimpleLogger {
 fn default_log_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(base).join("Yutate").join("yutate.log"))
+}
+
+fn resolve_play_url(cli: &CliArgs) -> Result<Option<String>, String> {
+    if let Some(url) = &cli.play_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_string()));
+        }
+    }
+    if let Some(path) = &cli.play_url_file {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("failed to read --play-url-file {}: {e}", path.display()))?;
+        let trimmed = raw.trim().trim_start_matches('\u{feff}');
+        if trimmed.is_empty() {
+            return Err(format!("--play-url-file {} is empty", path.display()));
+        }
+        return Ok(Some(trimmed.to_string()));
+    }
+    Ok(None)
 }
 
 fn main() {
@@ -113,13 +169,48 @@ fn main() {
 
     logger.log(&format!("yutate version={APP_VERSION}"));
     logger.log(&format!(
-        "flags warp={} max_feature_level_9_3={} probe_net={} exit_after_ms={:?}",
-        cli.warp, cli.max_feature_level_9_3, cli.probe_net, cli.exit_after_ms
+        "flags warp={} max_feature_level_9_3={} probe_net={} play_file={} exit_after_ms={:?}",
+        cli.warp,
+        cli.max_feature_level_9_3,
+        cli.probe_net,
+        cli.play_url.is_some() || cli.play_url_file.is_some(),
+        cli.exit_after_ms
     ));
 
     match platform::enable_per_monitor_dpi() {
         Ok(()) => logger.log("dpi_awareness=per_monitor"),
         Err(e) => logger.log(&format!("dpi_awareness_error={e}")),
+    }
+
+    match resolve_play_url(&cli) {
+        Ok(Some(source_url)) => {
+            let res = player_file::run_file_player(
+                FilePlayerArgs {
+                    app_version: APP_VERSION,
+                    source_url,
+                    width: DEFAULT_WIDTH,
+                    height: DEFAULT_HEIGHT,
+                    force_warp: cli.warp,
+                    max_feature_level_9_3: cli.max_feature_level_9_3,
+                    exit_after_ms: cli.exit_after_ms,
+                    seek_after: cli.seek_after,
+                },
+                logger,
+            );
+            if let Err(e) = res {
+                let err_logger = SimpleLogger {
+                    path: cli.log_file.or_else(default_log_path),
+                };
+                err_logger.log(&format!("error={e}"));
+                std::process::exit(1);
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            logger.log(&format!("error={e}"));
+            std::process::exit(1);
+        }
     }
 
     let s = l10n::strings(l10n::Lang::Ru);
@@ -170,6 +261,8 @@ mod tests {
             "--warp",
             "--max-feature-level=9_3",
             "--probe-net",
+            "--play-url=https://example.com/v.mp4",
+            "--seek-after-ms=6000:30",
             "--log-file=C:\\temp\\out.log",
             "--exit-after-ms",
             "2500",
@@ -177,6 +270,8 @@ mod tests {
         assert!(cli.warp);
         assert!(cli.max_feature_level_9_3);
         assert!(cli.probe_net);
+        assert_eq!(cli.play_url.as_deref(), Some("https://example.com/v.mp4"));
+        assert_eq!(cli.seek_after, Some((6000, 30.0)));
         assert_eq!(cli.log_file, Some(PathBuf::from("C:\\temp\\out.log")));
         assert_eq!(cli.exit_after_ms, Some(2500));
     }
