@@ -297,10 +297,24 @@ fn run_probe_yt(query: &str, app_version: &str) -> i32 {
         match rt.block_on(client.channel(&channel_id, tab)) {
             Ok(c) => {
                 if tab == ChannelTab::Playlists {
-                    playlist_id = c.items.items.iter().find_map(|i| match i {
-                        Item::Playlist(p) => Some(p.id.clone()),
-                        _ => None,
-                    });
+                    // Пропускаем плейлисты с одними Shorts (их намеренно не показываем в Фазе 1),
+                    // иначе берём первый доступный плейлист.
+                    playlist_id = c
+                        .items
+                        .items
+                        .iter()
+                        .find_map(|i| match i {
+                            Item::Playlist(p) if !p.title.eq_ignore_ascii_case("shorts") => {
+                                Some(p.id.clone())
+                            }
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            c.items.items.iter().find_map(|i| match i {
+                                Item::Playlist(p) => Some(p.id.clone()),
+                                _ => None,
+                            })
+                        });
                 }
                 check(
                     &format!("channel_{tab:?}").to_lowercase(),

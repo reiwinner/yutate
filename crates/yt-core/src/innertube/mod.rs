@@ -142,8 +142,9 @@ impl InnerTubeClient {
     }
 
     pub async fn suggest(&self, query: &str) -> YtResult<Vec<String>> {
+        // Без `ie=utf-8&oe=utf-8` для `hl=ru`/`hl=uk` YouTube отдаёт ответ в windows-1251.
         let url = format!(
-            "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&ds=yt&xhr=t&hl={}&gl={}&q={}",
+            "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&ds=yt&xhr=t&ie=utf-8&oe=utf-8&hl={}&gl={}&q={}",
             self.locale.hl,
             self.locale.gl,
             url_encode(query)
@@ -203,6 +204,7 @@ impl InnerTubeClient {
     /// поиска и на `next` — для похожих; сначала пробуем `browse`, затем `search`, затем `next`.
     pub async fn continuation(&self, token: &str) -> YtResult<Page<Item>> {
         let mut last_err = None;
+        let mut got_empty_ok = false;
         for endpoint in ["browse", "search", "next"] {
             match self.post(endpoint, json!({ "continuation": token })).await {
                 Ok(v) => {
@@ -210,9 +212,14 @@ impl InnerTubeClient {
                     if !page.items.is_empty() || page.continuation.is_some() {
                         return Ok(page);
                     }
+                    // YouTube иногда отдаёт HTTP 200 с пустым ответом на хвостовом токене плейлиста.
+                    got_empty_ok = true;
                 }
                 Err(e) => last_err = Some(e),
             }
+        }
+        if got_empty_ok {
+            return Ok(Page::default());
         }
         Err(last_err.unwrap_or_else(|| YtError::new(YtErrorKind::NotFound, "empty continuation")))
     }
