@@ -21,12 +21,13 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use metro_ui::widgets::VideoTileData;
 use metro_ui::{AppMessage, Lang, PageContext};
 use yt_core::extract::{CodecCaps, ExtractError, Extracted, Extractor};
+use yt_core::history::History;
 use yt_core::{
     ChannelPage, ChannelTab, InnerTubeClient, Item, Locale, Page, PlaylistPage, VideoCard,
     VideoDetails, YtError,
@@ -105,6 +106,45 @@ pub struct EngineUpdateReply {
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 static EXTRACTOR: OnceLock<Arc<Extractor>> = OnceLock::new();
 static UPDATE_STARTED: AtomicBool = AtomicBool::new(false);
+static HISTORY: OnceLock<Mutex<History>> = OnceLock::new();
+
+/// Сообщение «история записана на диск» (страницы могут игнорировать).
+#[derive(Debug)]
+pub struct HistorySaved(pub Result<(), String>);
+
+/// Локальная история (`%LOCALAPPDATA%\Yutate\history.json`), читается при первом обращении.
+pub fn history() -> MutexGuard<'static, History> {
+    HISTORY
+        .get_or_init(|| {
+            Mutex::new(History::load(
+                crate::cli_tools::local_data_dir().join("history.json"),
+            ))
+        })
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Записать просмотр (A3 при старте видео и раз в ~10 с позицию) и сохранить на диск в фоне.
+pub fn record_view(
+    ctx: &PageContext<'_>,
+    card: &VideoCard,
+    position_secs: f64,
+    duration_secs: f64,
+) {
+    history().record(card, position_secs, duration_secs);
+    save_history_async(ctx);
+}
+
+/// Сохранить историю в фоне (диск планшета медленный — не в UI-потоке).
+pub fn save_history_async(ctx: &PageContext<'_>) {
+    ctx.spawn_blocking(|| {
+        let res = history().save().map_err(|e| e.to_string());
+        if let Err(e) = &res {
+            platform::logging::warn(&format!("history save failed: {e}"));
+        }
+        AppMessage::custom(HistorySaved(res))
+    });
+}
 
 fn extractor() -> Arc<Extractor> {
     EXTRACTOR
