@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Опубликовать релиз на GitHub (иначе только артефакт)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  QJS_TAG: v0.18.0
+
+jobs:
+  package:
+    name: Package Yutate (Windows x86)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$v") {
+            throw "Tag ${{ github.ref_name }} does not match VERSION v$v"
+          }
+          "version=$v" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: Check and build yutate.exe
+        run: |
+          cargo xtask check
+          cargo xtask build --release
+          cargo xtask deps-check --release
+
+      - name: Stage package folder
+        shell: pwsh
+        run: |
+          $pkg = "dist/Yutate"
+          New-Item -ItemType Directory -Force -Path "$pkg/tools/yt-dlp" | Out-Null
+          Copy-Item target/i686-win7-windows-msvc/release/yutate.exe $pkg/
+          Copy-Item LICENSE "$pkg/LICENSE.txt"
+          # README для пользователя — UTF-8 с BOM, чтобы Блокнот Windows 8.1 показал кириллицу.
+          $text = Get-Content docs/release/README-ru.txt -Raw -Encoding utf8
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path $pkg) "README.txt"), $text, (New-Object System.Text.UTF8Encoding($true)))
+
+      - name: QuickJS-ng x86 (official MinGW build, D-025)
+        shell: pwsh
+        run: |
+          $out = "dist/Yutate/tools/qjs.exe"
+          curl.exe -fsSL -o $out "https://github.com/quickjs-ng/quickjs/releases/download/$env:QJS_TAG/qjs-windows-x86.exe"
+          $smoke = & $out -e "console.log(2 + 2)"
+          if ($smoke.Trim() -ne "4") { throw "qjs smoke test failed: $smoke" }
+          & $out --version
+
+      - name: yt-dlp nightly (x86, unpacked) with SHA256 check
+        shell: pwsh
+        run: |
+          $base = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download"
+          curl.exe -fsSL -o yt.zip "$base/yt-dlp_win_x86.zip"
+          curl.exe -fsSL -o SUMS "$base/SHA2-256SUMS"
+          $expected = (Select-String -Path SUMS -Pattern "\s+yt-dlp_win_x86\.zip$").Line.Split(" ")[0].ToLowerInvariant()
+          $actual = (Get-FileHash yt.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $expected -or $expected -ne $actual) { throw "yt-dlp SHA256 mismatch: $expected vs $actual" }
+          Expand-Archive yt.zip -DestinationPath yt-unpacked -Force
+          $exe = Get-ChildItem yt-unpacked -Recurse -Filter yt-dlp.exe | Select-Object -First 1
+          if (-not $exe) { throw "yt-dlp.exe not found in zip" }
+          Copy-Item -Recurse -Force (Join-Path $exe.DirectoryName "*") dist/Yutate/tools/yt-dlp/
+          & dist/Yutate/tools/yt-dlp/yt-dlp.exe --version
+
+      - name: App-local UCRT for yt-dlp (R14, KB2999226 not required)
+        shell: pwsh
+        run: |
+          $redist = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Redist" -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName "ucrt\DLLs\x86" } |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $redist) { throw "UCRT redist (x86) not found in Windows SDK" }
+          Write-Host "UCRT from $redist"
+          $targets = @("dist/Yutate/tools/yt-dlp")
+          $internal = "dist/Yutate/tools/yt-dlp/_internal"
+          if (Test-Path $internal) { $targets += $internal }
+          foreach ($t in $targets) { Copy-Item "$redist\*.dll" $t -Force }
+
+      - name: Zip
+        id: zip
+        shell: pwsh
+        run: |
+          $name = "Yutate-${{ steps.ver.outputs.version }}-win-x86.zip"
+          Compress-Archive -Path dist/Yutate -DestinationPath "dist/$name" -CompressionLevel Optimal
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding Ascii dist/SHA256SUMS.txt
+          "name=$name" | Out-File $env:GITHUB_OUTPUT -Append
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yutate-release-${{ steps.ver.outputs.version }}
+          path: |
+            dist/${{ steps.zip.outputs.name }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag' || inputs.publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ steps.ver.outputs.version }}"
+          gh release create $tag "dist/${{ steps.zip.outputs.name }}" dist/SHA256SUMS.txt `
+            --title "Yutate $tag" --notes-file docs/release/NOTES.md --target $env:GITHUB_SHA
