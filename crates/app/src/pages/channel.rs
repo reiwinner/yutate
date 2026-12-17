@@ -1,6 +1,7 @@
 //! Страница канала (задача 1.B3):
 //! - шапка канала: аватар (`-rj` JPEG через `ImageCache`), название, `@handle`, подписчики и число видео;
-//! - вкладки-pivot в стиле Windows 8.1 Modern UI: «Видео» и «Плейлисты»;
+//! - вкладки-pivot в стиле Windows 8.1 Modern UI: «Видео», «Плейлисты» и «О канале»
+//!   (описание, страна, дата регистрации, просмотры, ссылки; загружается при первом открытии вкладки);
 //! - «Видео»: горизонтальная сетка плиток (`HorizontalTileGrid`) + `FeedState<Item>` + подгрузка;
 //! - «Плейлисты»: вертикальный список (`VerticalList<PlaylistCard>`) + `FeedState<Item>` + подгрузка;
 //! - клик по плейлисту → `PlaylistPage`, клик по видео → `VideoPage`;
@@ -11,13 +12,16 @@ use metro_ui::widgets::{
     Button, ButtonStyle, HorizontalTileGrid, ListEvent, ProgressRing, StatusView, TileGridEvent,
     VerticalList,
 };
+use std::time::Instant;
+
+use metro_ui::scroll::InertialScroller;
 use metro_ui::{
-    AppMessage, ImageKey, InputEvent, Page, PageContext, PointerButton, Rect, RenderContext, Size,
-    TextAlign, TextStyle,
+    AppMessage, ImageKey, InputEvent, Key, Page, PageContext, Point, PointerButton, Rect,
+    RenderContext, Size, TextAlign, TextStyle,
 };
 use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::thumbs::{video_thumb, ThumbSize};
-use yt_core::{ChannelHeader, ChannelRef, ChannelTab, Item, PlaylistCard, VideoCard};
+use yt_core::{ChannelAbout, ChannelHeader, ChannelRef, ChannelTab, Item, PlaylistCard, VideoCard};
 
 use crate::pages::dearrow_ui;
 use crate::pages::{page_left_margin, LiveSelftest, PlaylistPage, SelftestStep, VideoPage};
@@ -54,6 +58,23 @@ pub struct ChannelPage {
     // Вкладка «Плейлисты»
     playlists_feed: FeedState<Item>,
     playlists_list: VerticalList<PlaylistCard>,
+
+    // Вкладка «О канале»
+    about_open: bool,
+    about_open_once: bool,
+    about: Option<ChannelAbout>,
+    about_ticket: Option<u64>,
+    /// Текст ошибки загрузки «О канале» (уже на языке интерфейса).
+    about_error: Option<String>,
+    str_about_links: String,
+    str_about_retry_hint: String,
+    about_scroller: InertialScroller,
+    about_content_h: f32,
+    about_press: Option<(u32, f32)>,
+    about_dragging: bool,
+    tab_about_rect: Rect,
+    tab_about_label: String,
+    hovered_about: bool,
 
     // Подписка без входа
     subscribe_btn: Button,
@@ -107,6 +128,20 @@ impl ChannelPage {
             videos_grid: HorizontalTileGrid::new(),
             playlists_feed: FeedState::default(),
             playlists_list: VerticalList::new(100.0, 12.0),
+            about_open: false,
+            about_open_once: false,
+            about: None,
+            about_ticket: None,
+            about_error: None,
+            str_about_links: s.channel_about_links.to_string(),
+            str_about_retry_hint: s.channel_about_retry.to_string(),
+            about_scroller: InertialScroller::new(0.0),
+            about_content_h: 0.0,
+            about_press: None,
+            about_dragging: false,
+            tab_about_rect: Rect::default(),
+            tab_about_label: s.channel_tab_about.to_string(),
+            hovered_about: false,
             subscribe_btn: Button::new(s.channel_subscribe, ButtonStyle::Accent),
             subscribed: false,
             subs_selftest: false,
@@ -153,7 +188,225 @@ impl ChannelPage {
         ctx.request_redraw();
     }
 
+    /// Открыть сразу вкладку «О канале» (флаг `--open-channel-about` для проверки).
+    pub fn with_open_about(mut self) -> Self {
+        self.about_open_once = true;
+        self
+    }
+
+    fn open_about(&mut self, ctx: &mut PageContext<'_>) {
+        if !self.about_open {
+            self.about_open = true;
+            self.videos_grid.hide(ctx);
+        }
+        if self.about.is_none() && self.about_ticket.is_none() {
+            let id = self
+                .subscribable_id()
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.channel_id.clone());
+            self.about_error = None;
+            self.about_ticket = Some(services::request(ctx, DataRequest::ChannelAbout(id)));
+        }
+        let sz = self.size;
+        self.layout(ctx, sz);
+        ctx.request_redraw();
+    }
+
+    fn about_rect(&self) -> Rect {
+        let left = page_left_margin(self.size.width);
+        let top = self.content_top();
+        let w = (self.size.width - left - 48.0).clamp(320.0, 820.0);
+        Rect::new(left, top, w, (self.size.height - top - 12.0).max(120.0))
+    }
+
+    /// Текст вкладки «О канале»: описание, затем сведения, затем ссылки.
+    fn render_about(&mut self, ctx: &mut RenderContext<'_>) {
+        let theme = *ctx.theme();
+        let r = self.about_rect();
+        let Some(about) = &self.about else {
+            let msg = match &self.about_error {
+                Some(err) => format!("{err} {}", self.str_about_retry_hint),
+                None => self.loading_label.clone(),
+            };
+            ctx.draw_text(
+                &msg,
+                Rect::new(r.x, r.y + 24.0, r.width, 60.0),
+                TextStyle::Body,
+                theme.text_secondary,
+                TextAlign::Leading,
+                true,
+            );
+            return;
+        };
+        let off = self.about_scroller.offset_x();
+        ctx.push_clip(r);
+        let mut y = r.y - off;
+        if !about.description.trim().is_empty() {
+            let h = ctx
+                .measure_text(&about.description, r.width, TextStyle::Body, true)
+                .height;
+            ctx.draw_text(
+                &about.description,
+                Rect::new(r.x, y, r.width, h + 4.0),
+                TextStyle::Body,
+                theme.text_primary,
+                TextAlign::Leading,
+                true,
+            );
+            y += h + 24.0;
+        }
+        let facts: Vec<&str> = [
+            about.joined_text.as_str(),
+            about.subscribers_text.as_str(),
+            about.views_text.as_str(),
+            about.videos_text.as_str(),
+            about.country.as_str(),
+        ]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+        for f in facts {
+            ctx.draw_text(
+                f,
+                Rect::new(r.x, y, r.width, 24.0),
+                TextStyle::Body,
+                theme.text_secondary,
+                TextAlign::Leading,
+                false,
+            );
+            y += 28.0;
+        }
+        if !about.links.is_empty() {
+            y += 14.0;
+            ctx.draw_text(
+                &self.str_about_links,
+                Rect::new(r.x, y, r.width, 30.0),
+                TextStyle::Subheading,
+                theme.text_primary,
+                TextAlign::Leading,
+                false,
+            );
+            y += 38.0;
+            for l in &about.links {
+                let title = if l.title.is_empty() {
+                    &l.display
+                } else {
+                    &l.title
+                };
+                ctx.draw_text(
+                    title,
+                    Rect::new(r.x, y, r.width, 22.0),
+                    TextStyle::BodyStrong,
+                    theme.text_primary,
+                    TextAlign::Leading,
+                    false,
+                );
+                ctx.draw_text(
+                    &l.display,
+                    Rect::new(r.x, y + 22.0, r.width, 20.0),
+                    TextStyle::Small,
+                    theme.accent,
+                    TextAlign::Leading,
+                    false,
+                );
+                y += 52.0;
+            }
+        }
+        ctx.pop_clip();
+        let content_h = y + off - r.y + 16.0;
+        if (content_h - self.about_content_h).abs() > 0.5 {
+            self.about_content_h = content_h;
+            self.about_scroller
+                .set_max_offset((content_h - r.height).max(0.0));
+        }
+    }
+
+    /// Прокрутка вкладки «О канале» (колесо, палец, клавиши).
+    fn about_input(&mut self, ctx: &mut PageContext<'_>, ev: &InputEvent) -> bool {
+        let r = self.about_rect();
+        match ev {
+            InputEvent::MouseWheel { pos, delta_y, .. } if r.contains(*pos) => {
+                self.about_scroller.on_wheel(*delta_y);
+                ctx.set_animating(true);
+                true
+            }
+            InputEvent::PointerDown {
+                pos,
+                button: PointerButton::Primary,
+                pointer_id,
+                ..
+            } if r.contains(*pos) => {
+                self.about_press = Some((*pointer_id, pos.y));
+                self.about_dragging = false;
+                self.about_scroller.on_drag_start(pos.y, Instant::now());
+                true
+            }
+            InputEvent::PointerMove {
+                pos, pointer_id, ..
+            } => {
+                if let Some((pid, y0)) = self.about_press {
+                    if pid == *pointer_id && (self.about_dragging || (pos.y - y0).abs() > 8.0) {
+                        self.about_dragging = true;
+                        self.about_scroller.on_drag_move(pos.y, Instant::now());
+                        ctx.set_animating(true);
+                        ctx.request_redraw();
+                    }
+                    return true;
+                }
+                false
+            }
+            InputEvent::PointerUp { pointer_id, .. } => {
+                if matches!(self.about_press, Some((pid, _)) if pid == *pointer_id) {
+                    self.about_press = None;
+                    if self.about_dragging {
+                        self.about_scroller.on_drag_end(Instant::now());
+                        ctx.set_animating(true);
+                    } else {
+                        self.about_scroller.on_drag_cancel();
+                    }
+                    self.about_dragging = false;
+                    return true;
+                }
+                false
+            }
+            InputEvent::PointerCancel { pointer_id } => {
+                if matches!(self.about_press, Some((pid, _)) if pid == *pointer_id) {
+                    self.about_press = None;
+                    self.about_dragging = false;
+                    self.about_scroller.on_drag_cancel();
+                }
+                false
+            }
+            InputEvent::KeyDown { key, .. } => {
+                let v = match key {
+                    Key::Down => 900.0,
+                    Key::Up => -900.0,
+                    Key::PageDown => 2400.0,
+                    Key::PageUp => -2400.0,
+                    _ => return false,
+                };
+                self.about_scroller.add_velocity(v);
+                ctx.set_animating(true);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn switch_tab(&mut self, ctx: &mut PageContext<'_>, tab: ChannelTab) {
+        if self.about_open {
+            self.about_open = false;
+            self.about_press = None;
+            if self.active_tab == tab {
+                if self.show_videos_grid() {
+                    self.last_dearrow_range = 0..0;
+                }
+                let sz = self.size;
+                self.layout(ctx, sz);
+                ctx.request_redraw();
+                return;
+            }
+        }
         if self.active_tab == tab {
             return;
         }
@@ -203,7 +456,8 @@ impl ChannelPage {
     }
 
     fn show_videos_grid(&self) -> bool {
-        self.active_tab == ChannelTab::Videos
+        !self.about_open
+            && self.active_tab == ChannelTab::Videos
             && !self.video_cards.is_empty()
             && matches!(
                 self.videos_feed.status(),
@@ -226,7 +480,8 @@ impl ChannelPage {
     }
 
     fn show_playlists_list(&self) -> bool {
-        self.active_tab == ChannelTab::Playlists
+        !self.about_open
+            && self.active_tab == ChannelTab::Playlists
             && !self.playlists_list.is_empty()
             && matches!(
                 self.playlists_feed.status(),
@@ -451,6 +706,13 @@ impl Page for ChannelPage {
         self.loading_more_label = s.loading_more_label.to_string();
         self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.retry_more_btn.set_label(s.retry_button);
+        self.tab_about_label = s.channel_tab_about.to_string();
+        self.str_about_links = s.channel_about_links.to_string();
+        self.str_about_retry_hint = s.channel_about_retry.to_string();
+        if self.about_open_once {
+            self.about_open_once = false;
+            self.open_about(ctx);
+        }
         self.str_subscribe = s.channel_subscribe.to_string();
         self.str_subscribed = s.channel_subscribed.to_string();
         self.sync_subscribe_button();
@@ -489,6 +751,12 @@ impl Page for ChannelPage {
         let tabs_y = HEADER_BLOCK_H + 4.0;
         self.tab_videos_rect = Rect::new(left, tabs_y, 132.0, TABS_ROW_H);
         self.tab_playlists_rect = Rect::new(left + 148.0, tabs_y, 168.0, TABS_ROW_H);
+        self.tab_about_rect = Rect::new(
+            self.tab_playlists_rect.right() + 16.0,
+            tabs_y,
+            160.0,
+            TABS_ROW_H,
+        );
 
         self.more_ring.set_rect(Rect::new(
             size.width - right_pad - 28.0,
@@ -598,7 +866,7 @@ impl Page for ChannelPage {
                 &self.tab_playlists_label,
             ),
         ] {
-            let active = self.active_tab == tab;
+            let active = !self.about_open && self.active_tab == tab;
             let hovered = self.hovered_tab == Some(tab);
             if hovered && !active {
                 ctx.fill_rect(rect, theme.text_primary.with_alpha(0.08));
@@ -625,6 +893,34 @@ impl Page for ChannelPage {
                 );
             }
         }
+        {
+            let rect = self.tab_about_rect;
+            let active = self.about_open;
+            if self.hovered_about && !active {
+                ctx.fill_rect(rect, theme.text_primary.with_alpha(0.08));
+            }
+            let color = if active {
+                theme.text_primary
+            } else if self.hovered_about {
+                theme.text_primary.with_alpha(0.85)
+            } else {
+                theme.text_secondary
+            };
+            ctx.draw_text(
+                &self.tab_about_label,
+                Rect::new(rect.x, rect.y + 6.0, rect.width, 32.0),
+                TextStyle::Subheading,
+                color,
+                TextAlign::Leading,
+                false,
+            );
+            if active {
+                ctx.fill_rect(
+                    Rect::new(rect.x, rect.bottom() - 3.0, rect.width * 0.72, 3.0),
+                    theme.accent,
+                );
+            }
+        }
         ctx.fill_rect(
             Rect::new(
                 left,
@@ -634,6 +930,11 @@ impl Page for ChannelPage {
             ),
             theme.border.with_alpha(0.5),
         );
+
+        if self.about_open {
+            self.render_about(ctx);
+            return;
+        }
 
         // Индикатор или ошибка подгрузки в строке вкладок справа.
         match self.current_feed().status() {
@@ -755,9 +1056,14 @@ impl Page for ChannelPage {
             }
         }
 
-        // 1. Вкладки «Видео» / «Плейлисты».
+        // 1. Вкладки «Видео» / «Плейлисты» / «О канале».
         match ev {
             InputEvent::PointerMove { pos, .. } => {
+                let about_hov = self.tab_about_rect.contains(*pos);
+                if about_hov != self.hovered_about {
+                    self.hovered_about = about_hov;
+                    ctx.request_redraw();
+                }
                 let hit = if self.tab_videos_rect.contains(*pos) {
                     Some(ChannelTab::Videos)
                 } else if self.tab_playlists_rect.contains(*pos) {
@@ -783,8 +1089,16 @@ impl Page for ChannelPage {
                     self.switch_tab(ctx, ChannelTab::Playlists);
                     return true;
                 }
+                if self.tab_about_rect.contains(*pos) && self.about_press.is_none() {
+                    self.open_about(ctx);
+                    return true;
+                }
             }
             _ => {}
+        }
+
+        if self.about_open {
+            return self.about_input(ctx, ev);
         }
 
         // 2. Кнопки «Повторить» при ошибке.
@@ -921,6 +1235,37 @@ impl Page for ChannelPage {
                     }
                     return;
                 }
+                // Ответ «О канале».
+                if let Some(ticket) = self.about_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.about_ticket = None;
+                        match reply {
+                            Ok(DataResult::ChannelAbout(about)) => {
+                                platform::logging::info(&format!(
+                                    "channel_about id={} desc_len={} links={} joined={:?}",
+                                    self.channel_id,
+                                    about.description.chars().count(),
+                                    about.links.len(),
+                                    about.joined_text
+                                ));
+                                self.about = Some(*about);
+                                self.about_content_h = 0.0;
+                            }
+                            Err(e) => {
+                                platform::logging::warn(&format!(
+                                    "channel_about failed: {}",
+                                    e.detail
+                                ));
+                                self.about_error =
+                                    Some(ctx.strings().error_text(e.l10n_key).to_string());
+                            }
+                            _ => {}
+                        }
+                        ctx.request_redraw();
+                        return;
+                    }
+                }
+
                 // Проверяем ответ для вкладки «Видео».
                 if let Some(ticket) = self.videos_feed.pending() {
                     if let Some(reply) = services::take_reply(&other, ticket) {
@@ -1059,6 +1404,10 @@ impl Page for ChannelPage {
     fn on_tick(&mut self, ctx: &mut PageContext<'_>, dt_sec: f32) -> bool {
         let reduced = ctx.theme().reduced_motion;
         let mut anim = false;
+        if self.about_open && self.about_scroller.step(dt_sec) {
+            ctx.request_redraw();
+            anim = true;
+        }
         if self.loading_ring.tick(dt_sec, reduced) {
             ctx.request_redraw();
             anim = true;

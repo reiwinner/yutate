@@ -14,6 +14,7 @@
 //! - `--cookies-test` — главная, «Смотреть позже» и история YouTube от имени аккаунта;
 //! - `--forget-cookies` — забыть cookies;
 //! - `--import-subscriptions <subscriptions.csv | .opml>` — подписки без входа (Google Takeout / OPML);
+//! - `--about-test [id канала]` — раздел «О канале»;
 //! - `--captions-test [id видео]` — субтитры и главы: дорожки, загрузка оригинала и русской, первые реплики;
 //! - `--comments-test [id видео]` — комментарии: первая страница, сортировка «новые», ответы, подгрузка.
 //!
@@ -61,6 +62,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "comments-test"
     } else if pos("--captions-test").is_some() {
         "captions-test"
+    } else if pos("--about-test").is_some() {
+        "about-test"
     } else {
         return None;
     };
@@ -101,6 +104,10 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "logout" => run_logout(app_version),
         "import-cookies" => run_import_cookies(value("--import-cookies")),
         "import-subscriptions" => run_import_subscriptions(value("--import-subscriptions")),
+        "about-test" => run_about_test(
+            value("--about-test").filter(|v| !v.starts_with("--")),
+            app_version,
+        ),
         "captions-test" => run_captions_test(
             value("--captions-test").filter(|v| !v.starts_with("--")),
             app_version,
@@ -1166,6 +1173,46 @@ fn run_import_subscriptions(path: Option<String>) -> i32 {
         }
     }
 }
+fn run_about_test(channel_id: Option<String>, app_version: &str) -> i32 {
+    let id = channel_id.unwrap_or_else(|| "UCHnyfMqiRRG1u-2MsSQLbXA".to_string());
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("about ok=false err={e}");
+            return 1;
+        }
+    };
+    let c = InnerTubeClient::new(http, Locale::default());
+    let t = Instant::now();
+    match runtime().block_on(c.channel_about(&id)) {
+        Ok(a) => {
+            println!(
+                "about ok=true id={id} ms={} desc_chars={} country={:?} joined={:?} subs={:?} views={:?} videos={:?} url={:?} links={}",
+                t.elapsed().as_millis(),
+                a.description.chars().count(),
+                a.country,
+                a.joined_text,
+                a.subscribers_text,
+                a.views_text,
+                a.videos_text,
+                a.canonical_url,
+                a.links.len()
+            );
+            for l in a.links.iter().take(5) {
+                println!(
+                    "about_link title={:?} display={:?} url={:?}",
+                    l.title, l.display, l.url
+                );
+            }
+            0
+        }
+        Err(e) => {
+            println!("about ok=false id={id} err={e}");
+            1
+        }
+    }
+}
+
 fn run_captions_test(video_id: Option<String>, app_version: &str) -> i32 {
     use yt_core::captions::{self, CaptionKind};
     let id = video_id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());

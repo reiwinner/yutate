@@ -12,8 +12,8 @@ use crate::json_util::{
     looks_like_duration, text, text_at,
 };
 use crate::models::{
-    ChannelCard, ChannelHeader, ChannelPage, ChannelRef, Item, Page, PlaylistCard, PlaylistPage,
-    VideoCard, VideoDetails,
+    ChannelAbout, ChannelCard, ChannelHeader, ChannelLink, ChannelPage, ChannelRef, Item, Page,
+    PlaylistCard, PlaylistPage, VideoCard, VideoDetails,
 };
 use crate::thumbs::avatar_jpeg;
 
@@ -477,7 +477,107 @@ pub fn parse_channel_header(root: &Value) -> ChannelHeader {
         subscribers_text,
         videos_count_text,
         description: first_text(meta, &["/description"]).unwrap_or_default(),
+        about_token: find_about_token(root),
     }
+}
+
+/// Токен панели «О канале»: продолжение внутри `descriptionPreviewViewModel` шапки
+/// (запасной путь — любая панель с `aboutChannelRenderer`-подобным продолжением в шапке).
+pub fn find_about_token(root: &Value) -> Option<String> {
+    let header = root.get("header")?;
+    let dpvm = crate::json_util::find_key(header, "descriptionPreviewViewModel")
+        .or_else(|| crate::json_util::find_key(header, "channelTaglineRenderer"))?;
+    let mut cmds = Vec::new();
+    crate::json_util::collect_key(dpvm, "continuationCommand", &mut cmds);
+    cmds.into_iter()
+        .find_map(|c| c.get("token").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// Настоящий адрес из `https://www.youtube.com/redirect?…&q=<адрес>`.
+fn unwrap_redirect(url: &str) -> String {
+    if url.contains("youtube.com/redirect") {
+        if let Some(q) = url
+            .split_once('?')
+            .and_then(|(_, qs)| qs.split('&').find_map(|kv| kv.strip_prefix("q=")))
+        {
+            if let Ok(decoded) = urlencoding_decode(q) {
+                return decoded;
+            }
+        }
+    }
+    url.to_string()
+}
+
+/// Минимальное URL-декодирование (`%XX` и `+`).
+fn urlencoding_decode(s: &str) -> Result<String, ()> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| ())?;
+                out.push(u8::from_str_radix(hex, 16).map_err(|_| ())?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+/// Разбор ответа на продолжение «О канале» (`aboutChannelViewModel`).
+pub fn parse_channel_about(root: &Value) -> Option<ChannelAbout> {
+    let vm = crate::json_util::find_key(root, "aboutChannelViewModel")?;
+    let mut links = Vec::new();
+    if let Some(arr) = vm.get("links").and_then(Value::as_array) {
+        for l in arr {
+            let Some(link) = l.get("channelExternalLinkViewModel") else {
+                continue;
+            };
+            let title = text_at(link, "/title");
+            let display = text_at(link, "/link");
+            let mut urls = Vec::new();
+            crate::json_util::collect_key(link, "urlEndpoint", &mut urls);
+            let raw = urls
+                .into_iter()
+                .find_map(|u| u.get("url").and_then(Value::as_str))
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if display.starts_with("http") {
+                        display.clone()
+                    } else {
+                        format!("https://{display}")
+                    }
+                });
+            if title.is_empty() && display.is_empty() {
+                continue;
+            }
+            links.push(ChannelLink {
+                title,
+                display,
+                url: unwrap_redirect(&raw),
+            });
+        }
+    }
+    Some(ChannelAbout {
+        description: text_at(vm, "/description"),
+        country: text_at(vm, "/country"),
+        subscribers_text: text_at(vm, "/subscriberCountText"),
+        views_text: text_at(vm, "/viewCountText"),
+        videos_text: text_at(vm, "/videoCountText"),
+        joined_text: text_at(vm, "/joinedDateText"),
+        canonical_url: text_at(vm, "/canonicalChannelUrl"),
+        links,
+    })
 }
 
 pub fn parse_channel_page(root: &Value) -> ChannelPage {

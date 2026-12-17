@@ -111,6 +111,8 @@ pub enum DataRequest {
     CommentsMore(String),
     /// Следующая страница ленты аккаунта через cookies (токен из `Page::continuation`).
     CookieMore(String),
+    /// Раздел «О канале» (описание, страна, дата регистрации, ссылки).
+    ChannelAbout(String),
     /// Реплики дорожки субтитров (ссылка из `PlayableStreams::captions`).
     Captions(Box<yt_core::captions::CaptionTrack>),
 }
@@ -151,6 +153,7 @@ pub enum DataResult {
     Branding(yt_core::extras::dearrow::Branding),
     Votes(Option<yt_core::extras::ryd::Votes>),
     Captions(Vec<yt_core::captions::Cue>),
+    ChannelAbout(Box<yt_core::ChannelAbout>),
 }
 
 /// Ошибка для интерфейса: текст берётся из `ctx.strings().error_text(l10n_key)`.
@@ -417,6 +420,12 @@ async fn run_async(
         DataRequest::Comments(id) => {
             let c = InnerTubeClient::new(http, locale_for(lang));
             Ok(DataResult::Comments(Box::new(c.comments(&id).await?)))
+        }
+        DataRequest::ChannelAbout(id) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::ChannelAbout(Box::new(
+                c.channel_about(&id).await?,
+            )))
         }
         DataRequest::Captions(track) => {
             if let Some(cues) = cached_captions(&track.url) {

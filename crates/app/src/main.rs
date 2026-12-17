@@ -70,6 +70,8 @@ struct CliArgs {
     subs_selftest: bool,
     /// `--open-video=<id>`: сразу страница видео (проверка плеера и HUD).
     open_video: Option<String>,
+    /// `--open-channel-about=<id>`: сразу вкладка «О канале» (проверка).
+    open_channel_about: Option<String>,
     /// `--captions=<язык>`: включить субтитры на этот запуск (проверка; в настройки не пишется).
     captions_lang: Option<String>,
     /// `--comments-selftest[=<id>]`: страница комментариев с автопроверкой (4.3).
@@ -223,6 +225,8 @@ impl CliArgs {
                         args.qjs = Some(p.to_string());
                     } else if let Some(n) = arg.strip_prefix("--video-selftest-cycles=") {
                         args.video_selftest_cycles = n.parse::<u32>().ok();
+                    } else if let Some(id) = arg.strip_prefix("--open-channel-about=") {
+                        args.open_channel_about = Some(id.trim().to_string());
                     } else if let Some(lang) = arg.strip_prefix("--captions=") {
                         args.captions_lang = Some(lang.trim().to_string());
                     } else if let Some(vid) = arg.strip_prefix("--open-video=") {
@@ -669,7 +673,9 @@ fn main() {
         query_memory: query_memory_snapshot,
         open_settings: Some(|s| Box::new(pages::SettingsPage::new(s))),
     };
-    let initial_page: Box<dyn Page> = if let Some(vid) = cli.open_video.clone() {
+    let initial_page: Box<dyn Page> = if let Some(id) = cli.open_channel_about.clone() {
+        Box::new(pages::ChannelPage::new(s, id, String::new(), None).with_open_about())
+    } else if let Some(vid) = cli.open_video.clone() {
         let card = yt_core::VideoCard {
             id: vid,
             ..Default::default()

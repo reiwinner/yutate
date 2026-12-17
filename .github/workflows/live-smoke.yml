@@ -75,6 +75,7 @@ jobs:
             Get-Content $log, "$log.err" -ErrorAction SilentlyContinue | Write-Host
           }
           Run "probe-yt" @("--probe-yt", "космос")
+          Run "about" @("--about-test", "UCHnyfMqiRRG1u-2MsSQLbXA")
           $vids = "${{ github.event.inputs.videos }}"
           if (-not $vids) { $vids = "dQw4w9WgXcQ 9bZkp7q19f0 b-MVZQAdhwE" }
           foreach ($v in $vids.Split(" ", [StringSplitOptions]::RemoveEmptyEntries)) {

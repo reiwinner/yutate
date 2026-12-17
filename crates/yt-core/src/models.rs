@@ -106,6 +106,31 @@ pub struct ChannelHeader {
     pub subscribers_text: String,
     pub videos_count_text: String,
     pub description: String,
+    /// Токен продолжения панели «О канале» (из `descriptionPreviewViewModel`).
+    pub about_token: Option<String>,
+}
+
+/// Ссылка из раздела «О канале».
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChannelLink {
+    pub title: String,
+    /// Как показывает YouTube (`instagram.com/…`).
+    pub display: String,
+    /// Настоящий адрес (без переадресации `youtube.com/redirect`).
+    pub url: String,
+}
+
+/// Раздел «О канале».
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChannelAbout {
+    pub description: String,
+    pub country: String,
+    pub subscribers_text: String,
+    pub views_text: String,
+    pub videos_text: String,
+    pub joined_text: String,
+    pub canonical_url: String,
+    pub links: Vec<ChannelLink>,
 }
 
 /// Вкладка канала.

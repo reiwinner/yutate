@@ -8,7 +8,9 @@ use std::pin::Pin;
 use serde_json::{json, Value};
 
 use crate::error::{YtError, YtErrorKind, YtResult};
-use crate::models::{ChannelPage, ChannelTab, Item, Page, PlaylistPage, VideoDetails};
+use crate::models::{
+    ChannelAbout, ChannelPage, ChannelTab, Item, Page, PlaylistPage, VideoDetails,
+};
 use crate::net::read_capped;
 
 const BASE: &str = "https://www.youtube.com/youtubei/v1";
@@ -218,6 +220,21 @@ impl InnerTubeClient {
             ));
         }
         Ok(page)
+    }
+
+    /// Раздел «О канале»: шапка канала → токен панели описания → продолжение с `aboutChannelViewModel`.
+    pub async fn channel_about(&self, channel_id: &str) -> YtResult<ChannelAbout> {
+        let head = self
+            .post("browse", json!({ "browseId": channel_id }))
+            .await?;
+        let token = parse::find_about_token(&head).ok_or_else(|| {
+            YtError::new(YtErrorKind::NotFound, format!("about token {channel_id}"))
+        })?;
+        let v = self
+            .post("browse", json!({ "continuation": token }))
+            .await?;
+        parse::parse_channel_about(&v)
+            .ok_or_else(|| YtError::new(YtErrorKind::Parse, format!("about {channel_id}")))
     }
 
     /// Лента аккаунта по `browseId` (нужны cookies): `FEwhat_to_watch` — главная с рекомендациями,
