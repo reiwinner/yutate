@@ -493,21 +493,24 @@ impl MseMediaEnginePlayer {
     ) -> Result<(Self, Receiver<MseEvent>), String> {
         let mf_guard = MfGuard::startup()?;
         let (dxgi_manager, _) = create_dxgi_device_manager(d3d_device)?;
-        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup)
+        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup, false)
     }
 
+    /// `audio_only`: движок без видео (`MF_MEDIA_ENGINE_AUDIOONLY`, без swapchain) — режим «только звук».
     pub(crate) fn new_shared(
         dxgi_manager: IMFDXGIDeviceManager,
         on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
+        audio_only: bool,
     ) -> Result<(Self, Receiver<MseEvent>), String> {
         let mf_guard = MfGuard::startup()?;
-        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup)
+        Self::create_with_dxgi_manager(dxgi_manager, mf_guard, on_event_wakeup, audio_only)
     }
 
     fn create_with_dxgi_manager(
         dxgi_manager: IMFDXGIDeviceManager,
         mf_guard: MfGuard,
         on_event_wakeup: Arc<dyn Fn() + Send + Sync>,
+        audio_only: bool,
     ) -> Result<(Self, Receiver<MseEvent>), String> {
         let (tx, rx) = mpsc::channel();
 
@@ -578,9 +581,11 @@ impl MseMediaEnginePlayer {
         }
 
         // SAFETY: создаём `IMFMediaEngine`, включаем WindowlessSwapchainMode (DirectComposition).
+        // `MF_MEDIA_ENGINE_AUDIOONLY` = 0x1 (mfmediaengine.h): видеопоток не нужен.
+        let create_flags: u32 = if audio_only { 0x1 } else { 0 };
         let engine: IMFMediaEngine = unsafe {
             factory
-                .CreateInstance(0, &attrs)
+                .CreateInstance(create_flags, &attrs)
                 .map_err(|e| format!("IMFMediaEngineClassFactory::CreateInstance failed: {e}"))?
         };
         let engine_ex: IMFMediaEngineEx = engine
@@ -588,9 +593,11 @@ impl MseMediaEnginePlayer {
             .map_err(|e| format!("QueryInterface(IMFMediaEngineEx) failed: {e}"))?;
 
         unsafe {
-            engine_ex
-                .EnableWindowlessSwapchainMode(true)
-                .map_err(|e| format!("EnableWindowlessSwapchainMode(true) failed: {e}"))?;
+            if !audio_only {
+                engine_ex
+                    .EnableWindowlessSwapchainMode(true)
+                    .map_err(|e| format!("EnableWindowlessSwapchainMode(true) failed: {e}"))?;
+            }
             let _ = engine.SetAutoPlay(true);
             let _ = engine_ex.EnableTimeUpdateTimer(true);
         }
