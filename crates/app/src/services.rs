@@ -1443,11 +1443,11 @@ pub fn local_subs() -> MutexGuard<'static, yt_core::local_subs::LocalSubs> {
 
 /// Последние загруженные дорожки субтитров (ключ — ссылка): повторное открытие видео
 /// или переключение языков туда-обратно не дёргает YouTube (автоперевод быстро упирается в 429).
-static CAPTIONS_CACHE: OnceLock<Mutex<VecDeque<(String, Vec<yt_core::captions::Cue>)>>> =
-    OnceLock::new();
+type CaptionsCache = VecDeque<(String, Vec<yt_core::captions::Cue>)>;
+static CAPTIONS_CACHE: OnceLock<Mutex<CaptionsCache>> = OnceLock::new();
 const CAPTIONS_CACHE_LEN: usize = 8;
 
-fn captions_cache() -> MutexGuard<'static, VecDeque<(String, Vec<yt_core::captions::Cue>)>> {
+fn captions_cache() -> MutexGuard<'static, CaptionsCache> {
     CAPTIONS_CACHE
         .get_or_init(|| Mutex::new(VecDeque::new()))
         .lock()
