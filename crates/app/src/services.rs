@@ -1388,7 +1388,7 @@ pub fn maybe_check_app_update(ctx: &PageContext<'_>, force: bool) {
 
 static LOCAL_SUBS: OnceLock<Mutex<yt_core::local_subs::LocalSubs>> = OnceLock::new();
 
-/// Подписки без входа (`%LOCALAPPDATA%\\Yutate\\subscriptions.json`), читаются при первом обращении.
+/// Подписки без входа (`%LOCALAPPDATA%\Yutate\subscriptions.json`), читаются при первом обращении.
 pub fn local_subs() -> MutexGuard<'static, yt_core::local_subs::LocalSubs> {
     LOCAL_SUBS
         .get_or_init(|| {
