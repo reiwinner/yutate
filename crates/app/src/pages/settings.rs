@@ -490,7 +490,12 @@ impl SettingsPage {
                 }
             }
         }
-        *services::settings() = self.settings.clone();
+        {
+            // Громкость меняет плеер, а не эта страница: не затираем её старой копией.
+            let mut global = services::settings();
+            self.settings.volume = global.volume;
+            *global = self.settings.clone();
+        }
         services::save_settings_async(ctx);
         platform::logging::info(&format!(
             "settings_updated auto_update={} prerelease={} sb_enabled={} dearrow={} dislikes={}",

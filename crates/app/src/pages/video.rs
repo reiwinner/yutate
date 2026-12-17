@@ -2817,10 +2817,10 @@ impl VideoPage {
 
         // Ширина кнопок «Описание» и «Комментарии» — по длине подписи (оценка: в раскладке
         // нет измерения текста), канал получает остаток (длинное имя канала обрезается).
-        let est = |t: &str| t.chars().count() as f32 * 7.8 + 34.0;
+        let est = |t: &str| t.chars().count() as f32 * 8.6 + 40.0;
         let desc_w = est(&self.str_desc_more)
             .max(est(&self.str_desc_less))
-            .clamp(120.0, 230.0);
+            .clamp(120.0, 250.0);
         let cm_w = est(&self.comments_btn.label).clamp(120.0, 200.0);
         let ch_btn_w = (left_w - desc_w - cm_w - 24.0).clamp(150.0, 340.0);
         self.open_channel_btn
