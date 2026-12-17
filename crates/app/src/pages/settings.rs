@@ -1,4 +1,5 @@
 //! Страница «Настройки» (задачи 5.1 и 4.1, панель команд → «Настройки»):
+//! - Подписки без входа: число каналов и «Импортировать…» (Google Takeout `subscriptions.csv` или OPML);
 //! - Обновления клиента: «Проверять обновления автоматически», «Получать предварительные версии», «Проверить сейчас» (4.1);
 //! - SponsorBlock: общий переключатель и режим по каждой из 9 категорий (Автопропуск / Кнопка / Отметка / Выкл.);
 //! - DeArrow: замена кликбейтных названий от сообщества (вкл/выкл);
@@ -15,6 +16,14 @@ use metro_ui::{
 use updater::app_update::ReleaseInfo;
 use yt_core::extras::sponsorblock::{Category, SkipMode, SponsorSettings};
 use yt_core::settings::Settings;
+use yt_core::ChannelRef;
+
+/// Результат выбора и разбора файла подписок (фоновый поток диалога).
+/// `Ok(None)` — пользователь закрыл диалог.
+struct SubsFilePicked(Result<Option<Vec<ChannelRef>>, String>);
+
+/// Предел размера файла подписок (Takeout с 1000 каналов — около 100 КБ).
+const SUBS_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 use crate::pages::{page_left_margin, LiveSelftest, SelftestStep};
 use crate::services::{self, AppUpdateApplyReply, AppUpdateReply, SettingsSaved};
@@ -28,6 +37,7 @@ const SELFTEST_TIMER_ID: u32 = 206;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsHit {
+    ImportSubs,
     ToggleAutoUpdate,
     TogglePrerelease,
     CheckUpdateNow,
@@ -103,6 +113,22 @@ pub struct SettingsPage {
     update_ring: ProgressRing,
     update_ui: UpdateCheckUi,
     ready_update: Option<ReleaseInfo>,
+
+    subs_heading_y: f32,
+    subs_card_rect: Rect,
+    import_subs_rect: Rect,
+    subs_count: usize,
+    import_busy: bool,
+    import_status: String,
+    str_section_subs: String,
+    str_subs_count_prefix: String,
+    str_subs_import_desc: String,
+    str_subs_import_button: String,
+    str_subs_import_dialog: String,
+    str_subs_import_filter: String,
+    str_subs_import_done: String,
+    str_subs_import_none: String,
+    str_subs_import_failed: String,
 
     community_heading_y: f32,
     dearrow_card_rect: Rect,
@@ -182,6 +208,21 @@ impl SettingsPage {
             update_ring: ProgressRing::new(false),
             update_ui: UpdateCheckUi::Idle,
             ready_update: None,
+            subs_heading_y: 0.0,
+            subs_card_rect: Rect::default(),
+            import_subs_rect: Rect::default(),
+            subs_count: 0,
+            import_busy: false,
+            import_status: String::new(),
+            str_section_subs: String::new(),
+            str_subs_count_prefix: String::new(),
+            str_subs_import_desc: String::new(),
+            str_subs_import_button: String::new(),
+            str_subs_import_dialog: String::new(),
+            str_subs_import_filter: String::new(),
+            str_subs_import_done: String::new(),
+            str_subs_import_none: String::new(),
+            str_subs_import_failed: String::new(),
             community_heading_y: 0.0,
             dearrow_card_rect: Rect::default(),
             dearrow_toggle_rect: Rect::default(),
@@ -234,6 +275,15 @@ impl SettingsPage {
 
     fn sync_strings(&mut self, s: &Strings) {
         self.title = s.settings_title.to_string();
+        self.str_section_subs = s.settings_section_subs.to_string();
+        self.str_subs_count_prefix = s.settings_subs_count_prefix.to_string();
+        self.str_subs_import_desc = s.settings_subs_import_desc.to_string();
+        self.str_subs_import_button = s.settings_subs_import_button.to_string();
+        self.str_subs_import_dialog = s.settings_subs_import_dialog.to_string();
+        self.str_subs_import_filter = s.settings_subs_import_filter.to_string();
+        self.str_subs_import_done = s.settings_subs_import_done.to_string();
+        self.str_subs_import_none = s.settings_subs_import_none.to_string();
+        self.str_subs_import_failed = s.settings_subs_import_failed.to_string();
         self.str_version_label = s.version_label.to_string();
         self.str_section_updates = s.settings_section_updates.to_string();
         self.str_auto_update_title = s.settings_auto_update_title.to_string();
@@ -284,6 +334,20 @@ impl SettingsPage {
         self.col_w = (self.size.width - left - right_pad).clamp(480.0, 960.0);
 
         let mut y = 8.0;
+
+        // Раздел «Подписки» (без входа): число каналов и импорт.
+        self.subs_heading_y = y;
+        y += 40.0;
+        let subs_card_h = 96.0;
+        self.subs_card_rect = Rect::new(self.col_x, y, self.col_w, subs_card_h);
+        let import_w = 186.0;
+        self.import_subs_rect = Rect::new(
+            self.subs_card_rect.right() - import_w - 18.0,
+            y + (subs_card_h - 40.0) * 0.5,
+            import_w,
+            40.0,
+        );
+        y += subs_card_h + 24.0;
 
         // Раздел «Обновления» (4.1).
         self.updates_heading_y = y;
@@ -410,6 +474,9 @@ impl SettingsPage {
 
     fn hit_test(&self, page_pos: Point) -> Option<SettingsHit> {
         let content_pos = Point::new(page_pos.x, page_pos.y + self.scroll_y);
+        if !self.import_busy && self.import_subs_rect.contains(content_pos) {
+            return Some(SettingsHit::ImportSubs);
+        }
         if self.auto_update_toggle_rect.contains(content_pos) {
             return Some(SettingsHit::ToggleAutoUpdate);
         }
@@ -451,8 +518,84 @@ impl SettingsPage {
         None
     }
 
+    /// Стандартный диалог открытия файла в отдельном потоке; там же чтение и разбор.
+    fn start_import_subs(&mut self, ctx: &mut PageContext<'_>) {
+        if self.import_busy {
+            return;
+        }
+        self.import_busy = true;
+        self.import_status.clear();
+        let title = self.str_subs_import_dialog.clone();
+        let filter = self.str_subs_import_filter.clone();
+        let filter_all = ctx.strings().cookies_dialog_filter_all.to_string();
+        let sender = ctx.message_sender();
+        std::thread::spawn(move || {
+            let init_dir = platform::file_dialog::default_downloads_dir();
+            let filters = [
+                (filter.as_str(), "*.csv;*.opml;*.xml"),
+                (filter_all.as_str(), "*.*"),
+            ];
+            let res =
+                platform::file_dialog::open_file_dialog(&title, &filters, init_dir.as_deref())
+                    .and_then(|picked| match picked {
+                        None => Ok(None),
+                        Some(path) => {
+                            let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+                            if len > SUBS_FILE_MAX_BYTES {
+                                return Err(format!("file too large: {len} bytes"));
+                            }
+                            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                            let text = String::from_utf8_lossy(&bytes);
+                            Ok(Some(yt_core::local_subs::parse_import(&text)))
+                        }
+                    });
+            let _ = sender.send(AppMessage::custom(SubsFilePicked(res)));
+        });
+        ctx.request_redraw();
+    }
+
+    fn finish_import_subs(
+        &mut self,
+        ctx: &mut PageContext<'_>,
+        res: &Result<Option<Vec<ChannelRef>>, String>,
+    ) {
+        self.import_busy = false;
+        match res {
+            Ok(None) => {}
+            Ok(Some(chans)) if chans.is_empty() => {
+                self.import_status = self.str_subs_import_none.clone();
+                platform::logging::warn("subs import: no channels in file");
+            }
+            Ok(Some(chans)) => {
+                let found = chans.len();
+                let added = {
+                    let mut subs = services::local_subs();
+                    let n = subs.import(chans.clone(), yt_core::auth::now_unix());
+                    self.subs_count = subs.len();
+                    n
+                };
+                services::invalidate_subscription_feed_cache();
+                services::save_local_subs_async(ctx);
+                self.import_status = format!("{} {added}", self.str_subs_import_done);
+                platform::logging::info(&format!(
+                    "subs import: found={found} added={added} total={}",
+                    self.subs_count
+                ));
+            }
+            Err(e) => {
+                self.import_status = self.str_subs_import_failed.clone();
+                platform::logging::warn(&format!("subs import failed: {e}"));
+            }
+        }
+        ctx.request_redraw();
+    }
+
     fn apply_hit(&mut self, ctx: &mut PageContext<'_>, hit: SettingsHit) {
         match hit {
+            SettingsHit::ImportSubs => {
+                self.start_import_subs(ctx);
+                return;
+            }
             SettingsHit::ToggleAutoUpdate => {
                 self.settings.auto_update = !self.settings.auto_update;
             }
@@ -689,6 +832,7 @@ impl Page for SettingsPage {
     fn on_enter(&mut self, ctx: &mut PageContext<'_>) {
         self.sync_strings(ctx.strings());
         self.settings = services::settings().clone();
+        self.subs_count = services::local_subs().len();
         if let Some(rel) = services::ready_app_update() {
             self.ready_update = Some(rel);
             if !matches!(
@@ -729,6 +873,55 @@ impl Page for SettingsPage {
         let shift_y = |y: f32| y - self.scroll_y;
 
         ctx.push_clip(Rect::new(0.0, 0.0, self.size.width, self.size.height));
+
+        // 00. Раздел «Подписки» (без входа).
+        ctx.draw_text(
+            &self.str_section_subs,
+            Rect::new(self.col_x, shift_y(self.subs_heading_y), self.col_w, 32.0),
+            TextStyle::SectionTitle,
+            theme.text_primary,
+            TextAlign::Leading,
+            false,
+        );
+        {
+            let c = self.subs_card_rect;
+            let card = Rect::new(c.x, shift_y(c.y), c.width, c.height);
+            ctx.fill_rect(card, theme.card);
+            ctx.stroke_rect(card, theme.border.with_alpha(0.6), 1.0);
+            let text_w = (self.import_subs_rect.x - card.x - 32.0).max(160.0);
+            let head = if self.import_status.is_empty() {
+                format!("{} {}", self.str_subs_count_prefix, self.subs_count)
+            } else {
+                format!(
+                    "{} {} · {}",
+                    self.str_subs_count_prefix, self.subs_count, self.import_status
+                )
+            };
+            ctx.draw_text(
+                &head,
+                Rect::new(card.x + 18.0, card.y + 12.0, text_w, 24.0),
+                TextStyle::BodyStrong,
+                theme.text_primary,
+                TextAlign::Leading,
+                false,
+            );
+            ctx.draw_text(
+                &self.str_subs_import_desc,
+                Rect::new(card.x + 18.0, card.y + 40.0, text_w, 50.0),
+                TextStyle::Small,
+                theme.text_secondary,
+                TextAlign::Leading,
+                true,
+            );
+            self.render_flat_button(
+                ctx,
+                self.import_subs_rect,
+                &self.str_subs_import_button,
+                false,
+                !self.import_busy,
+                SettingsHit::ImportSubs,
+            );
+        }
 
         // 0. Раздел «Обновления» (4.1).
         ctx.draw_text(
@@ -1182,6 +1375,10 @@ impl Page for SettingsPage {
                     }
                 }
             }
+            return;
+        }
+        if let Some(SubsFilePicked(res)) = msg.downcast_ref::<SubsFilePicked>() {
+            self.finish_import_subs(ctx, res);
             return;
         }
         if msg.downcast_ref::<SettingsSaved>().is_some() {
