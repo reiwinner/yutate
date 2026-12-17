@@ -26,6 +26,8 @@ pub struct Settings {
     pub prerelease_updates: bool,
     /// Громкость плеера: положение ползунка 0..1 (в движок уходит квадрат — так громкость на слух ровнее).
     pub volume: f32,
+    /// Язык субтитров, выбранный в плеере (`ru`, `en`…); пусто — субтитры выключены.
+    pub captions_lang: String,
 }
 
 impl Default for Settings {
@@ -37,6 +39,7 @@ impl Default for Settings {
             auto_update: true,
             prerelease_updates: false,
             volume: 1.0,
+            captions_lang: String::new(),
         }
     }
 }
@@ -60,6 +63,8 @@ struct FileFormat {
     prerelease_updates: Option<bool>,
     #[serde(default)]
     volume: Option<f32>,
+    #[serde(default)]
+    captions_lang: Option<String>,
 }
 
 fn mode_name(m: SkipMode) -> &'static str {
@@ -106,6 +111,12 @@ impl Settings {
         if let Some(v) = f.prerelease_updates {
             s.prerelease_updates = v;
         }
+        if let Some(v) = f.captions_lang {
+            // Код языка: буквы, цифры и `-`, не длиннее 16 символов.
+            if v.len() <= 16 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                s.captions_lang = v;
+            }
+        }
         if let Some(v) = f.volume {
             if v.is_finite() {
                 s.volume = v.clamp(0.0, 1.0);
@@ -134,6 +145,7 @@ impl Settings {
             auto_update: Some(self.auto_update),
             prerelease_updates: Some(self.prerelease_updates),
             volume: Some(self.volume),
+            captions_lang: Some(self.captions_lang.clone()),
         };
         serde_json::to_vec_pretty(&f).unwrap_or_default()
     }

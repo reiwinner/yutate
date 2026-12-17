@@ -98,6 +98,45 @@ pub fn key_to_hud_str(key: Key) -> Option<&'static str> {
     }
 }
 
+/// Код языка интерфейса для выбора дорожек субтитров.
+fn ui_lang_code(lang: metro_ui::Lang) -> &'static str {
+    match lang {
+        metro_ui::Lang::Ru => "ru",
+        metro_ui::Lang::En => "en",
+        metro_ui::Lang::Uk => "uk",
+    }
+}
+
+/// Самоназвание языка для меню субтитров (иначе — английское имя от yt-dlp).
+fn caption_lang_name(track: &yt_core::captions::CaptionTrack) -> String {
+    let base = track.lang.split(['-', '_']).next().unwrap_or("");
+    let native = match base {
+        "ru" => "Русский",
+        "en" => "English",
+        "uk" => "Українська",
+        "be" => "Беларуская",
+        "kk" => "Қазақ",
+        "de" => "Deutsch",
+        "fr" => "Français",
+        "es" => "Español",
+        "it" => "Italiano",
+        "pt" => "Português",
+        "pl" => "Polski",
+        "cs" => "Čeština",
+        "tr" => "Türkçe",
+        "nl" => "Nederlands",
+        "ja" => "日本語",
+        "ko" => "한국어",
+        "zh" => "中文",
+        _ => "",
+    };
+    if native.is_empty() {
+        track.name.clone()
+    } else {
+        native.to_string()
+    }
+}
+
 /// Громкость в движок: квадрат положения ползунка (на слух ровнее, чем линейно).
 fn volume_to_engine(pos: f32) -> f64 {
     let p = f64::from(pos.clamp(0.0, 1.0));
@@ -208,6 +247,7 @@ pub fn compute_skip_target(seg_end: f64, duration: f64) -> f64 {
 enum HudHit {
     PlayPause,
     Volume,
+    Captions,
     Quality,
     Fullscreen,
     FsBack,
@@ -262,6 +302,16 @@ pub struct VideoPage {
 
     // Меню качества.
     quality_menu_open: bool,
+    /// Всплывающее меню показывает субтитры (иначе — качество).
+    popup_captions: bool,
+    cc_btn_rect: Rect,
+    /// Дорожки субтитров для меню (`captions::tracks_for_ui`).
+    caption_menu: Vec<yt_core::captions::CaptionTrack>,
+    caption_active: Option<usize>,
+    caption_cues: Vec<yt_core::captions::Cue>,
+    caption_ticket: Option<u64>,
+    captions_for_video: String,
+    chapters: Vec<yt_core::captions::Chapter>,
     quality_popup_rect: Rect,
     quality_item_rects: Vec<Rect>,
     hovered_quality_idx: Option<usize>,
@@ -449,6 +499,14 @@ impl VideoPage {
             last_mouse_pos: None,
 
             quality_menu_open: false,
+            popup_captions: false,
+            cc_btn_rect: Rect::default(),
+            caption_menu: Vec::new(),
+            caption_active: None,
+            caption_cues: Vec::new(),
+            caption_ticket: None,
+            captions_for_video: String::new(),
+            chapters: Vec::new(),
             quality_popup_rect: Rect::default(),
             quality_item_rects: Vec::new(),
             hovered_quality_idx: None,
@@ -1071,6 +1129,7 @@ impl VideoPage {
         self.duration_secs = streams.duration_secs;
         self.position_secs = start_at;
         self.streams = Some(streams.clone());
+        self.init_captions(ctx, &streams);
 
         let (pw, ph) = ctx.video_host().physical_size();
         let open_res = if let Some(player) = &mut self.player {
@@ -1449,6 +1508,207 @@ impl VideoPage {
         }
     }
 
+    /// Субтитры и главы нового ролика; сохранённый язык включает дорожку сам.
+    fn init_captions(
+        &mut self,
+        ctx: &mut PageContext<'_>,
+        streams: &yt_core::extract::PlayableStreams,
+    ) {
+        if self.captions_for_video == streams.video_id {
+            return;
+        }
+        self.captions_for_video = streams.video_id.clone();
+        self.chapters = streams.chapters.clone();
+        self.caption_menu =
+            yt_core::captions::tracks_for_ui(&streams.captions, ui_lang_code(self.lang))
+                .into_iter()
+                .cloned()
+                .collect();
+        self.caption_active = None;
+        self.caption_cues.clear();
+        self.caption_ticket = None;
+        platform::logging::info(&format!(
+            "video_page captions id={} tracks={} chapters={}",
+            streams.video_id,
+            self.caption_menu.len(),
+            self.chapters.len()
+        ));
+        let pref = services::settings().captions_lang.clone();
+        if pref.is_empty() {
+            return;
+        }
+        let refs: Vec<&yt_core::captions::CaptionTrack> = self.caption_menu.iter().collect();
+        let idx = yt_core::captions::preferred_track(&refs, &pref)
+            .and_then(|t| self.caption_menu.iter().position(|m| m == t));
+        if let Some(idx) = idx {
+            self.start_caption(ctx, idx);
+        }
+    }
+
+    fn start_caption(&mut self, ctx: &mut PageContext<'_>, idx: usize) {
+        let Some(track) = self.caption_menu.get(idx).cloned() else {
+            return;
+        };
+        self.caption_active = Some(idx);
+        self.caption_cues.clear();
+        self.caption_ticket = Some(services::request(
+            ctx,
+            DataRequest::Captions(Box::new(track)),
+        ));
+        ctx.request_redraw();
+    }
+
+    /// Выбор в меню субтитров: 0 — «Выкл.», иначе дорожка `idx - 1`. Язык запоминается.
+    fn select_caption(&mut self, ctx: &mut PageContext<'_>, menu_idx: usize) {
+        self.quality_menu_open = false;
+        let lang = if menu_idx == 0 {
+            self.caption_active = None;
+            self.caption_cues.clear();
+            self.caption_ticket = None;
+            String::new()
+        } else {
+            let idx = menu_idx - 1;
+            let lang = self
+                .caption_menu
+                .get(idx)
+                .map(|t| t.lang.clone())
+                .unwrap_or_default();
+            if self.caption_active != Some(idx) {
+                self.start_caption(ctx, idx);
+            }
+            lang
+        };
+        let changed = {
+            let mut st = services::settings();
+            let changed = st.captions_lang != lang;
+            st.captions_lang = lang;
+            changed
+        };
+        if changed {
+            services::save_settings_async(ctx);
+        }
+        ctx.request_redraw();
+    }
+
+    /// Клавиша C: выключить субтитры или включить сохранённый / первый язык.
+    fn toggle_captions_key(&mut self, ctx: &mut PageContext<'_>) {
+        if self.caption_menu.is_empty() {
+            return;
+        }
+        if self.caption_active.is_some() {
+            self.select_caption(ctx, 0);
+            return;
+        }
+        let pref = services::settings().captions_lang.clone();
+        let refs: Vec<&yt_core::captions::CaptionTrack> = self.caption_menu.iter().collect();
+        let lang = if pref.is_empty() {
+            ui_lang_code(self.lang).to_string()
+        } else {
+            pref
+        };
+        let idx = yt_core::captions::preferred_track(&refs, &lang)
+            .and_then(|t| self.caption_menu.iter().position(|m| m == t))
+            .unwrap_or(0);
+        self.select_caption(ctx, idx + 1);
+    }
+
+    fn popup_len(&self) -> usize {
+        if self.popup_captions {
+            1 + self.caption_menu.len()
+        } else {
+            self.available_qualities.len()
+        }
+    }
+
+    fn popup_item_label(&self, idx: usize) -> String {
+        if !self.popup_captions {
+            return self
+                .available_qualities
+                .get(idx)
+                .map(|o| o.label(&self.str_progressive_suffix))
+                .unwrap_or_default();
+        }
+        let s = metro_ui::strings(self.lang);
+        if idx == 0 {
+            return s.captions_off.to_string();
+        }
+        let Some(t) = self.caption_menu.get(idx - 1) else {
+            return String::new();
+        };
+        let name = caption_lang_name(t);
+        match t.kind {
+            yt_core::captions::CaptionKind::Manual => name,
+            yt_core::captions::CaptionKind::Auto => format!("{name} ({})", s.captions_auto),
+            yt_core::captions::CaptionKind::AutoTranslated => {
+                format!("{name} ({})", s.captions_translated)
+            }
+        }
+    }
+
+    fn popup_item_active(&self, idx: usize) -> bool {
+        if self.popup_captions {
+            match self.caption_active {
+                None => idx == 0,
+                Some(a) => idx == a + 1,
+            }
+        } else {
+            self.available_qualities
+                .get(idx)
+                .is_some_and(|o| self.active_quality.as_ref() == Some(o))
+        }
+    }
+
+    /// Субтитры поверх видео: над панелью HUD, если она видна.
+    fn render_captions(&self, ctx: &mut RenderContext<'_>) {
+        if self.caption_active.is_none() || self.caption_cues.is_empty() {
+            return;
+        }
+        let vr = self.video_rect;
+        if vr.is_empty() {
+            return;
+        }
+        let pos = self.seek_bar.display_time(self.position_secs);
+        let t_ms = (pos.max(0.0) * 1000.0) as u64;
+        let Some(text) = yt_core::captions::active_text(&self.caption_cues, t_ms) else {
+            return;
+        };
+        let style = if self.is_fullscreen {
+            TextStyle::Subheading
+        } else {
+            TextStyle::BodyStrong
+        };
+        let max_w = (vr.width * 0.86).max(120.0);
+        let size = ctx.measure_text(&text, max_w, style, true);
+        let pad_x = 12.0;
+        let pad_y = 6.0;
+        let box_w = (size.width + pad_x * 2.0).min(vr.width - 8.0);
+        let box_h = size.height + pad_y * 2.0;
+        let bottom = if self.auto_hide.is_visible() && !self.hud_bar_rect.is_empty() {
+            self.hud_bar_rect.y - 8.0
+        } else {
+            vr.bottom() - vr.height * 0.06
+        };
+        let bx = vr.x + (vr.width - box_w) * 0.5;
+        let by = (bottom - box_h).max(vr.y + 4.0);
+        ctx.fill_rect(
+            Rect::new(bx, by, box_w, box_h),
+            Color::from_rgba_u8(8, 8, 8, 190),
+        );
+        ctx.draw_text(
+            &text,
+            Rect::new(
+                bx + pad_x,
+                by + pad_y,
+                box_w - pad_x * 2.0,
+                size.height + 2.0,
+            ),
+            style,
+            Color::WHITE,
+            TextAlign::Center,
+            true,
+        );
+    }
+
     /// Новая громкость (положение ползунка): в плеер сразу, в настройки — `save_volume`.
     fn set_volume_pos(&mut self, ctx: &mut PageContext<'_>, pos: f32) {
         let v = pos.clamp(0.0, 1.0);
@@ -1574,8 +1834,20 @@ impl VideoPage {
         self.quality_btn_rect =
             Rect::new(self.fullscreen_btn_rect.x - 10.0 - q_w, ctrl_y, q_w, btn_h);
 
+        // Субтитры («CC»): только если у ролика есть дорожки.
+        self.cc_btn_rect = if self.caption_menu.is_empty() {
+            Rect::default()
+        } else {
+            Rect::new(self.quality_btn_rect.x - 8.0 - 48.0, ctrl_y, 48.0, btn_h)
+        };
+        let right_bound = if self.cc_btn_rect.is_empty() {
+            self.quality_btn_rect.x
+        } else {
+            self.cc_btn_rect.x
+        };
+
         let time_x = controls_right + 12.0;
-        let time_w = (self.quality_btn_rect.x - time_x - 10.0).max(80.0);
+        let time_w = (right_bound - time_x - 10.0).max(80.0);
         self.time_rect = Rect::new(time_x, ctrl_y + 10.0, time_w, 22.0);
 
         // Индикаторы загрузки/буферизации и кнопки ошибки/повтора по центру видеообласти.
@@ -1599,8 +1871,13 @@ impl VideoPage {
 
     fn layout_quality_popup(&mut self) {
         self.quality_item_rects.clear();
-        let count = self.available_qualities.len();
-        if count == 0 || self.video_rect.is_empty() {
+        let count = self.popup_len();
+        let anchor = if self.popup_captions {
+            self.cc_btn_rect
+        } else {
+            self.quality_btn_rect
+        };
+        if count == 0 || self.video_rect.is_empty() || anchor.is_empty() {
             self.quality_popup_rect = Rect::default();
             return;
         }
@@ -1610,12 +1887,9 @@ impl VideoPage {
         let max_rows_h = (self.hud_bar_rect.y - self.video_rect.y - header_h - 24.0).max(row_h);
         let visible_rows = ((max_rows_h / row_h).floor() as usize).clamp(1, count);
         let popup_h = header_h + visible_rows as f32 * row_h + pad;
-        let popup_w = self
-            .quality_btn_rect
-            .width
-            .max(220.0)
-            .min(self.video_rect.width - 24.0);
-        let popup_x = (self.quality_btn_rect.right() - popup_w).clamp(
+        let min_w = if self.popup_captions { 280.0 } else { 220.0 };
+        let popup_w = anchor.width.max(min_w).min(self.video_rect.width - 24.0);
+        let popup_x = (anchor.right() - popup_w).clamp(
             self.video_rect.x + 12.0,
             (self.video_rect.right() - popup_w - 12.0).max(self.video_rect.x + 12.0),
         );
@@ -1637,6 +1911,8 @@ impl VideoPage {
             Some(HudHit::PlayPause)
         } else if self.volume_btn_rect.contains(pos) {
             Some(HudHit::Volume)
+        } else if self.cc_btn_rect.contains(pos) {
+            Some(HudHit::Captions)
         } else if self.quality_btn_rect.contains(pos) {
             Some(HudHit::Quality)
         } else if self.fullscreen_btn_rect.contains(pos) {
@@ -1659,7 +1935,16 @@ impl VideoPage {
             }
             HudHit::Quality => {
                 if !self.available_qualities.is_empty() {
-                    self.quality_menu_open = !self.quality_menu_open;
+                    self.quality_menu_open = !(self.quality_menu_open && !self.popup_captions);
+                    self.popup_captions = false;
+                    self.layout_quality_popup();
+                    ctx.request_redraw();
+                }
+            }
+            HudHit::Captions => {
+                if !self.caption_menu.is_empty() {
+                    self.quality_menu_open = !(self.quality_menu_open && self.popup_captions);
+                    self.popup_captions = true;
                     self.layout_quality_popup();
                     ctx.request_redraw();
                 }
@@ -1843,6 +2128,8 @@ impl VideoPage {
             }
         }
 
+        self.render_captions(ctx);
+
         if !self.auto_hide.is_visible() {
             return;
         }
@@ -1923,6 +2210,14 @@ impl VideoPage {
                 ctx.fill_rect(
                     Rect::new(self.seek_bar.x, track_y, cur_w, track_h),
                     theme.accent,
+                );
+            }
+            // Границы глав — тёмные зазоры на дорожке.
+            for ch in self.chapters.iter().skip(1) {
+                let cx = self.seek_bar.x_for(ch.start, self.duration_secs);
+                ctx.fill_rect(
+                    Rect::new(cx - 1.0, track_y - 1.0, 2.0, track_h + 2.0),
+                    Color::from_rgba_u8(0, 0, 0, 200),
                 );
             }
             // Отметки отрезков SponsorBlock на дорожке перемотки (`bar_marks`).
@@ -2040,11 +2335,17 @@ impl VideoPage {
             .as_ref()
             .map(|s| s.is_live)
             .unwrap_or(self.card.is_live);
-        let time_label = if is_live && self.duration_secs <= 0.0 {
+        let mut time_label = if is_live && self.duration_secs <= 0.0 {
             format!("● {}  {}", self.str_live_badge, format_time(display_pos))
         } else {
             format_position(display_pos, self.duration_secs)
         };
+        if let Some(ch) = yt_core::captions::chapter_at(&self.chapters, display_pos) {
+            if !ch.title.is_empty() {
+                time_label.push_str(" · ");
+                time_label.push_str(&ch.title);
+            }
+        }
         ctx.draw_text(
             &time_label,
             self.time_rect,
@@ -2054,12 +2355,37 @@ impl VideoPage {
             false,
         );
 
+        // 6a. Кнопка субтитров «CC» (подсвечена, если субтитры включены).
+        if !self.cc_btn_rect.is_empty() {
+            let popup_cc = self.quality_menu_open && self.popup_captions;
+            self.render_hud_button_bg(ctx, self.cc_btn_rect, HudHit::Captions, popup_cc);
+            let r = self.cc_btn_rect;
+            let badge = Rect::new(r.x + 8.0, r.y + 10.0, r.width - 16.0, r.height - 20.0);
+            if self.caption_active.is_some() {
+                ctx.fill_rect(badge, Color::WHITE);
+            } else {
+                ctx.stroke_rect(badge, Color::WHITE, 1.5);
+            }
+            ctx.draw_text(
+                "CC",
+                Rect::new(badge.x, badge.y + 2.0, badge.width, badge.height - 2.0),
+                TextStyle::Badge,
+                if self.caption_active.is_some() {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                },
+                TextAlign::Center,
+                false,
+            );
+        }
+
         // 7. Кнопка качества с кодеком («720p · H.264 ▴»).
         self.render_hud_button_bg(
             ctx,
             self.quality_btn_rect,
             HudHit::Quality,
-            self.quality_menu_open,
+            self.quality_menu_open && !self.popup_captions,
         );
         let q_text = self.quality_button_label();
         ctx.draw_text(
@@ -2085,8 +2411,13 @@ impl VideoPage {
             let pr = self.quality_popup_rect;
             ctx.fill_rect(pr, Color::from_rgba_u8(20, 20, 20, 245));
             ctx.stroke_rect(pr, theme.border_strong, 1.5);
+            let heading = if self.popup_captions {
+                metro_ui::strings(self.lang).captions_heading.to_string()
+            } else {
+                self.str_quality_heading.clone()
+            };
             ctx.draw_text(
-                &self.str_quality_heading,
+                &heading,
                 Rect::new(pr.x + 14.0, pr.y + 8.0, pr.width - 28.0, 20.0),
                 TextStyle::Small,
                 theme.text_secondary,
@@ -2101,10 +2432,10 @@ impl VideoPage {
             );
 
             for (idx, item_rect) in self.quality_item_rects.iter().enumerate() {
-                let Some(opt) = self.available_qualities.get(idx) else {
+                if idx >= self.popup_len() {
                     break;
-                };
-                let is_active = self.active_quality.as_ref() == Some(opt);
+                }
+                let is_active = self.popup_item_active(idx);
                 let is_hov = self.hovered_quality_idx == Some(idx);
                 let is_prs = matches!(self.pressed_quality_idx, Some((i, _)) if i == idx);
                 if is_prs {
@@ -2120,7 +2451,7 @@ impl VideoPage {
                         theme.accent,
                     );
                 }
-                let lbl = opt.label(&self.str_progressive_suffix);
+                let lbl = self.popup_item_label(idx);
                 ctx.draw_text(
                     &lbl,
                     Rect::new(
@@ -2406,6 +2737,7 @@ impl VideoPage {
                 {
                     self.auto_hide.activity(now_ms);
                     self.quality_menu_open = true;
+                    self.popup_captions = false;
                     self.layout_quality_popup();
                     self.selftest_stage_logged_tick = None;
                     ctx.request_redraw();
@@ -3516,6 +3848,11 @@ impl Page for VideoPage {
                     ctx.request_redraw();
                     return true;
                 }
+                if *key == Key::AlphaNum('C') && !*repeat {
+                    self.toggle_captions_key(ctx);
+                    self.auto_hide.activity(now_ms);
+                    return true;
+                }
                 if *key == Key::AlphaNum('M') && !*repeat {
                     self.toggle_mute(ctx);
                     self.auto_hide.activity(now_ms);
@@ -3638,6 +3975,10 @@ impl Page for VideoPage {
                                 .map(|r| r.contains(*pos))
                                 .unwrap_or(false)
                         {
+                            if self.popup_captions {
+                                self.select_caption(ctx, idx);
+                                return true;
+                            }
                             if let Some(opt) = self.available_qualities.get(idx).cloned() {
                                 self.select_quality(ctx, opt);
                                 return true;
@@ -4192,6 +4533,34 @@ impl Page for VideoPage {
                             self.layout_below_video();
                             ctx.request_redraw();
                         }
+                        return;
+                    }
+                }
+
+                // Ответ `DataRequest::Captions`.
+                if let Some(ticket) = self.caption_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.caption_ticket = None;
+                        match reply {
+                            Ok(DataResult::Captions(cues)) => {
+                                platform::logging::info(&format!(
+                                    "video_page captions_loaded id={} cues={}",
+                                    self.card.id,
+                                    cues.len()
+                                ));
+                                self.caption_cues = cues;
+                            }
+                            Err(e) => {
+                                platform::logging::warn(&format!(
+                                    "video_page captions failed id={}: {}",
+                                    self.card.id, e.detail
+                                ));
+                                self.caption_active = None;
+                                ctx.show_toast(ctx.strings().captions_failed.to_string());
+                            }
+                            _ => {}
+                        }
+                        ctx.request_redraw();
                         return;
                     }
                 }

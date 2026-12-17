@@ -634,9 +634,10 @@ impl SettingsPage {
             }
         }
         {
-            // Громкость меняет плеер, а не эта страница: не затираем её старой копией.
+            // Громкость и язык субтитров меняет плеер, а не эта страница: не затираем их старой копией.
             let mut global = services::settings();
             self.settings.volume = global.volume;
+            self.settings.captions_lang = global.captions_lang.clone();
             *global = self.settings.clone();
         }
         services::save_settings_async(ctx);

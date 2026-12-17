@@ -111,6 +111,8 @@ pub enum DataRequest {
     CommentsMore(String),
     /// Следующая страница ленты аккаунта через cookies (токен из `Page::continuation`).
     CookieMore(String),
+    /// Реплики дорожки субтитров (ссылка из `PlayableStreams::captions`).
+    Captions(Box<yt_core::captions::CaptionTrack>),
 }
 
 /// Результат одного опроса device flow для экрана входа (сырые токены в UI не передаются).
@@ -148,6 +150,7 @@ pub enum DataResult {
     Comments(Box<yt_core::comments::CommentsPage>),
     Branding(yt_core::extras::dearrow::Branding),
     Votes(Option<yt_core::extras::ryd::Votes>),
+    Captions(Vec<yt_core::captions::Cue>),
 }
 
 /// Ошибка для интерфейса: текст берётся из `ctx.strings().error_text(l10n_key)`.
@@ -414,6 +417,17 @@ async fn run_async(
         DataRequest::Comments(id) => {
             let c = InnerTubeClient::new(http, locale_for(lang));
             Ok(DataResult::Comments(Box::new(c.comments(&id).await?)))
+        }
+        DataRequest::Captions(track) => {
+            let cues = yt_core::captions::fetch_cues(&http, &track)
+                .await
+                .map_err(|e| DataError {
+                    l10n_key: "error_network",
+                    detail: e,
+                    engine_update_suggested: false,
+                    needs_relogin: false,
+                })?;
+            Ok(DataResult::Captions(cues))
         }
         DataRequest::CommentsMore(token) => {
             let c = InnerTubeClient::new(http, locale_for(lang));

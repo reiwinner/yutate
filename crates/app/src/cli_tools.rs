@@ -1189,7 +1189,10 @@ fn run_captions_test(video_id: Option<String>, app_version: &str) -> i32 {
         );
     }
     for c in streams.chapters.iter().take(5) {
-        println!("chapter start={:.0} end={:.0} title={:?}", c.start, c.end, c.title);
+        println!(
+            "chapter start={:.0} end={:.0} title={:?}",
+            c.start, c.end, c.title
+        );
     }
     let http = match yt_core::net::build_http_client(app_version) {
         Ok(h) => h,
@@ -1201,7 +1204,9 @@ fn run_captions_test(video_id: Option<String>, app_version: &str) -> i32 {
     let rt = runtime();
     let ui = captions::tracks_for_ui(&streams.captions, "ru");
     let picks = [
-        ui.iter().find(|t| t.kind != CaptionKind::AutoTranslated).copied(),
+        ui.iter()
+            .find(|t| t.kind != CaptionKind::AutoTranslated)
+            .copied(),
         captions::preferred_track(&ui, "ru"),
     ];
     let mut failed = 0;
@@ -1229,7 +1234,10 @@ fn run_captions_test(video_id: Option<String>, app_version: &str) -> i32 {
             }
             Err(e) => {
                 failed += 1;
-                println!("captions fetch ok=false lang={} kind={:?} err={e}", t.lang, t.kind);
+                println!(
+                    "captions fetch ok=false lang={} kind={:?} err={e}",
+                    t.lang, t.kind
+                );
             }
         }
     }
