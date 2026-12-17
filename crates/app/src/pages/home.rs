@@ -642,6 +642,9 @@ impl HomePage {
 
     fn apply_subscription_feed(&mut self, ctx: &mut PageContext<'_>, feed: SubscriptionFeedData) {
         let s = ctx.strings();
+        if feed.offline_since.is_some() {
+            ctx.show_toast(s.offline_feed_toast.to_string());
+        }
         self.loading_ring.set_active(false);
         self.relogin_prompted = false;
         self.sub_channels_count = Some(feed.channels_count);

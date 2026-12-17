@@ -130,6 +130,8 @@ pub enum DevicePollResult {
 pub struct SubscriptionFeedData {
     pub channels_count: usize,
     pub videos: Vec<VideoCard>,
+    /// Нет сети — показана сохранённая лента (Unix-время сохранения).
+    pub offline_since: Option<u64>,
 }
 
 /// Что пришло.
@@ -453,13 +455,21 @@ async fn run_async(
                 return Ok(DataResult::SubscriptionFeed(cached));
             }
             let channels = local_subs().cards();
-            let feed = rss_feed_for_channels(&http, channels, lang).await?;
+            let feed = match rss_feed_for_channels(&http, channels, lang).await {
+                Ok(f) => f,
+                Err(e) => return offline_feed_or(e).map(DataResult::SubscriptionFeed),
+            };
             account_cache().feed = Some(feed.clone());
+            remember_feed(&feed);
             Ok(DataResult::SubscriptionFeed(feed))
         }
         DataRequest::SubscriptionFeed => {
             let session = require_signed_in()?;
-            let feed = fetch_subscription_feed(&http, &session, lang).await?;
+            let feed = match fetch_subscription_feed(&http, &session, lang).await {
+                Ok(f) => f,
+                Err(e) => return offline_feed_or(e).map(DataResult::SubscriptionFeed),
+            };
+            remember_feed(&feed);
             Ok(DataResult::SubscriptionFeed(feed))
         }
         DataRequest::Rating(video_id) => {
@@ -911,6 +921,7 @@ async fn rss_feed_for_channels(
         return Ok(SubscriptionFeedData {
             channels_count: 0,
             videos: Vec::new(),
+            offline_since: None,
         });
     }
 
@@ -1015,6 +1026,7 @@ async fn rss_feed_for_channels(
     Ok(SubscriptionFeedData {
         channels_count,
         videos,
+        offline_since: None,
     })
 }
 
@@ -1477,6 +1489,48 @@ fn store_captions(url: &str, cues: &[yt_core::captions::Cue]) {
     while cache.len() > CAPTIONS_CACHE_LEN {
         cache.pop_front();
     }
+}
+
+fn subs_feed_cache_path() -> std::path::PathBuf {
+    platform::paths::temp_root()
+        .join("cache")
+        .join("subs_feed.json")
+}
+
+/// Сохранить ленту подписок на случай, если в следующий раз не будет сети.
+fn remember_feed(feed: &SubscriptionFeedData) {
+    if feed.videos.is_empty() || feed.offline_since.is_some() {
+        return;
+    }
+    let saved = yt_core::offline::SavedFeed {
+        channels_count: feed.channels_count,
+        videos: feed.videos.clone(),
+        saved_at: yt_core::auth::now_unix(),
+    };
+    if let Err(e) = yt_core::offline::save_feed(&subs_feed_cache_path(), &saved) {
+        platform::logging::warn(&format!("subs feed cache save failed: {e}"));
+    }
+}
+
+/// Нет сети — отдать сохранённую ленту (с пометкой), иначе исходную ошибку.
+fn offline_feed_or(err: DataError) -> Result<SubscriptionFeedData, DataError> {
+    if err.l10n_key == "error_network" {
+        if let Some(saved) = yt_core::offline::load_feed(&subs_feed_cache_path()) {
+            if !saved.videos.is_empty() {
+                platform::logging::info(&format!(
+                    "subscriptions_feed offline: showing saved feed videos={} saved_at={}",
+                    saved.videos.len(),
+                    saved.saved_at
+                ));
+                return Ok(SubscriptionFeedData {
+                    channels_count: saved.channels_count,
+                    videos: saved.videos,
+                    offline_since: Some(saved.saved_at),
+                });
+            }
+        }
+    }
+    Err(err)
 }
 
 /// Вход через Google (OAuth) есть и действует.
