@@ -24,6 +24,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Получать и предварительные выпуски.
     pub prerelease_updates: bool,
+    /// Громкость плеера: положение ползунка 0..1 (в движок уходит квадрат — так громкость на слух ровнее).
+    pub volume: f32,
 }
 
 impl Default for Settings {
@@ -34,6 +36,7 @@ impl Default for Settings {
             show_dislikes: true,
             auto_update: true,
             prerelease_updates: false,
+            volume: 1.0,
         }
     }
 }
@@ -55,6 +58,8 @@ struct FileFormat {
     auto_update: Option<bool>,
     #[serde(default)]
     prerelease_updates: Option<bool>,
+    #[serde(default)]
+    volume: Option<f32>,
 }
 
 fn mode_name(m: SkipMode) -> &'static str {
@@ -101,6 +106,11 @@ impl Settings {
         if let Some(v) = f.prerelease_updates {
             s.prerelease_updates = v;
         }
+        if let Some(v) = f.volume {
+            if v.is_finite() {
+                s.volume = v.clamp(0.0, 1.0);
+            }
+        }
         s
     }
 
@@ -123,6 +133,7 @@ impl Settings {
             show_dislikes: Some(self.show_dislikes),
             auto_update: Some(self.auto_update),
             prerelease_updates: Some(self.prerelease_updates),
+            volume: Some(self.volume),
         };
         serde_json::to_vec_pretty(&f).unwrap_or_default()
     }
@@ -150,6 +161,19 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn volume_roundtrip_and_clamp() {
+        let mut st = Settings::default();
+        assert_eq!(st.volume, 1.0);
+        st.volume = 0.35;
+        let back = Settings::from_json(&st.to_json());
+        assert!((back.volume - 0.35).abs() < 1e-6);
+        let wild = Settings::from_json(br#"{"volume": 7.5}"#);
+        assert_eq!(wild.volume, 1.0);
+        let old = Settings::from_json(br#"{"version":1}"#);
+        assert_eq!(old.volume, 1.0);
+    }
     use super::*;
 
     #[test]

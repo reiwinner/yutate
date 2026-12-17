@@ -68,6 +68,8 @@ struct CliArgs {
     open_settings: bool,
     /// `--subs-selftest`: подписки без входа (канал → «Подписаться» → главная → лента).
     subs_selftest: bool,
+    /// `--open-video=<id>`: сразу страница видео (проверка плеера и HUD).
+    open_video: Option<String>,
     /// `--comments-selftest[=<id>]`: страница комментариев с автопроверкой (4.3).
     comments_selftest: Option<String>,
     log_file: Option<PathBuf>,
@@ -219,6 +221,8 @@ impl CliArgs {
                         args.qjs = Some(p.to_string());
                     } else if let Some(n) = arg.strip_prefix("--video-selftest-cycles=") {
                         args.video_selftest_cycles = n.parse::<u32>().ok();
+                    } else if let Some(vid) = arg.strip_prefix("--open-video=") {
+                        args.open_video = Some(vid.trim().to_string());
                     } else if let Some(vid) = arg.strip_prefix("--comments-selftest=") {
                         args.comments_selftest = Some(vid.trim().to_string());
                     } else if let Some(vid) = arg.strip_prefix("--extras-selftest=") {
@@ -659,7 +663,13 @@ fn main() {
         query_memory: query_memory_snapshot,
         open_settings: Some(|s| Box::new(pages::SettingsPage::new(s))),
     };
-    let initial_page: Box<dyn Page> = if let Some(vid) = cli.comments_selftest.clone() {
+    let initial_page: Box<dyn Page> = if let Some(vid) = cli.open_video.clone() {
+        let card = yt_core::VideoCard {
+            id: vid,
+            ..Default::default()
+        };
+        Box::new(pages::VideoPage::new(s, card, None))
+    } else if let Some(vid) = cli.comments_selftest.clone() {
         Box::new(pages::CommentsPage::new(s, vid, String::new()).with_selftest())
     } else if cli.shell_selftest_demo || cli.bench_scroll {
         Box::new(HomeStubPage::new(

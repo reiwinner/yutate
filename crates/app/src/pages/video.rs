@@ -98,6 +98,62 @@ pub fn key_to_hud_str(key: Key) -> Option<&'static str> {
     }
 }
 
+/// Громкость в движок: квадрат положения ползунка (на слух ровнее, чем линейно).
+fn volume_to_engine(pos: f32) -> f64 {
+    let p = f64::from(pos.clamp(0.0, 1.0));
+    p * p
+}
+
+/// Треугольник «►» вертикальными линиями (у `RenderContext` нет заливки многоугольников,
+/// а глиф `►` в Segoe UI на 8.1 мелкий).
+fn draw_play_triangle(ctx: &mut RenderContext<'_>, c: Point, size: f32, color: Color) {
+    let x0 = c.x - size * 0.42;
+    let x1 = c.x + size * 0.58;
+    let half = size * 0.55;
+    let steps = ((x1 - x0) * 2.0).ceil().max(4.0) as i32;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = x0 + (x1 - x0) * t;
+        let h = half * (1.0 - t);
+        ctx.draw_line(Point::new(x, c.y - h), Point::new(x, c.y + h), color, 1.0);
+    }
+}
+
+/// Значок динамика: корпус, раструб и «волны» по уровню; при нуле — крестик.
+fn draw_speaker_icon(ctx: &mut RenderContext<'_>, c: Point, level: f32, color: Color) {
+    let bx = c.x - 10.0;
+    ctx.fill_rect(Rect::new(bx, c.y - 3.5, 4.0, 7.0), color);
+    let (x0, x1) = (bx + 4.0, bx + 10.0);
+    let steps = 12;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = x0 + (x1 - x0) * t;
+        let h = 3.5 + 4.5 * t;
+        ctx.draw_line(Point::new(x, c.y - h), Point::new(x, c.y + h), color, 1.0);
+    }
+    if level <= 0.001 {
+        ctx.draw_line(
+            Point::new(c.x + 3.0, c.y - 4.0),
+            Point::new(c.x + 10.0, c.y + 4.0),
+            color,
+            1.8,
+        );
+        ctx.draw_line(
+            Point::new(c.x + 3.0, c.y + 4.0),
+            Point::new(c.x + 10.0, c.y - 4.0),
+            color,
+            1.8,
+        );
+        return;
+    }
+    ctx.push_clip(Rect::new(x1 + 1.0, c.y - 14.0, 16.0, 28.0));
+    ctx.stroke_circle(Point::new(x1 - 2.0, c.y), 6.0, color, 1.6);
+    if level > 0.5 {
+        ctx.stroke_circle(Point::new(x1 - 2.0, c.y), 10.5, color, 1.6);
+    }
+    ctx.pop_clip();
+}
+
 /// Разбирает строку длительности YouTube («3:33», «12:04», «1:02:03») в секунды.
 pub fn parse_duration_text(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
@@ -151,6 +207,7 @@ pub fn compute_skip_target(seg_end: f64, duration: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HudHit {
     PlayPause,
+    Volume,
     Quality,
     Fullscreen,
     FsBack,
@@ -234,6 +291,14 @@ pub struct VideoPage {
     video_rect: Rect,
     hud_bar_rect: Rect,
     play_btn_rect: Rect,
+    volume_btn_rect: Rect,
+    volume_slider_rect: Rect,
+    /// Положение ползунка громкости 0..1 (сохраняется в настройках).
+    volume: f32,
+    /// Громкость до «Без звука» (кнопка динамика возвращает её).
+    volume_before_mute: f32,
+    /// Перетаскивание ползунка громкости: id указателя.
+    volume_drag: Option<u32>,
     time_rect: Rect,
     quality_btn_rect: Rect,
     fullscreen_btn_rect: Rect,
@@ -406,6 +471,11 @@ impl VideoPage {
             video_rect: Rect::default(),
             hud_bar_rect: Rect::default(),
             play_btn_rect: Rect::default(),
+            volume_btn_rect: Rect::default(),
+            volume_slider_rect: Rect::default(),
+            volume: services::settings().volume.clamp(0.0, 1.0),
+            volume_before_mute: 1.0,
+            volume_drag: None,
             time_rect: Rect::default(),
             quality_btn_rect: Rect::default(),
             fullscreen_btn_rect: Rect::default(),
@@ -852,8 +922,9 @@ impl VideoPage {
             ctx.http_client().clone(),
             wakeup,
         ) {
-            Ok(p) => {
+            Ok(mut p) => {
                 services::set_extractor_caps(p.codec_caps().clone());
+                p.set_volume(volume_to_engine(self.volume));
                 self.player = Some(p);
                 true
             }
@@ -1339,8 +1410,57 @@ impl VideoPage {
         }
     }
 
+    /// Новая громкость (положение ползунка): в плеер сразу, в настройки — `save_volume`.
+    fn set_volume_pos(&mut self, ctx: &mut PageContext<'_>, pos: f32) {
+        let v = pos.clamp(0.0, 1.0);
+        if (v - self.volume).abs() < 0.001 {
+            return;
+        }
+        self.volume = v;
+        if let Some(p) = self.player.as_mut() {
+            p.set_volume(volume_to_engine(v));
+        }
+        ctx.request_redraw();
+    }
+
+    fn set_volume_from_x(&mut self, ctx: &mut PageContext<'_>, x: f32) {
+        let r = self.volume_slider_rect;
+        let (x0, w) = (r.x + 8.0, (r.width - 16.0).max(1.0));
+        self.set_volume_pos(ctx, (x - x0) / w);
+    }
+
+    fn save_volume(&mut self, ctx: &mut PageContext<'_>) {
+        let changed = {
+            let mut st = services::settings();
+            let changed = (st.volume - self.volume).abs() >= 0.001;
+            st.volume = self.volume;
+            changed
+        };
+        if changed {
+            services::save_settings_async(ctx);
+            platform::logging::info(&format!("video_page volume={:.2}", self.volume));
+        }
+    }
+
+    /// «Без звука» и обратно (кнопка динамика, клавиша M).
+    fn toggle_mute(&mut self, ctx: &mut PageContext<'_>) {
+        if self.volume > 0.001 {
+            self.volume_before_mute = self.volume;
+            self.set_volume_pos(ctx, 0.0);
+        } else {
+            let back = if self.volume_before_mute > 0.05 {
+                self.volume_before_mute
+            } else {
+                0.6
+            };
+            self.set_volume_pos(ctx, back);
+        }
+        self.save_volume(ctx);
+    }
+
     fn hud_hold_visible(&self) -> bool {
-        self.seek_bar.is_dragging()
+        self.volume_drag.is_some()
+            || self.seek_bar.is_dragging()
             || self.quality_menu_open
             || self.error.is_some()
             || !self.first_frame_ready
@@ -1396,6 +1516,18 @@ impl VideoPage {
 
         self.play_btn_rect = Rect::new(vr.x + 14.0, ctrl_y, 44.0, btn_h);
         self.fullscreen_btn_rect = Rect::new(vr.right() - 14.0 - 44.0, ctrl_y, 44.0, btn_h);
+        // Громкость: кнопка динамика («Без звука») и ползунок, если хватает ширины.
+        self.volume_btn_rect = Rect::new(self.play_btn_rect.right() + 4.0, ctrl_y, 44.0, btn_h);
+        self.volume_slider_rect = if vr.width >= 520.0 {
+            Rect::new(self.volume_btn_rect.right(), ctrl_y, 104.0, btn_h)
+        } else {
+            Rect::default()
+        };
+        let controls_right = if self.volume_slider_rect.is_empty() {
+            self.volume_btn_rect.right()
+        } else {
+            self.volume_slider_rect.right()
+        };
 
         let q_label = self.quality_button_label();
         let q_w = (q_label.chars().count() as f32 * 8.2 + 28.0)
@@ -1403,7 +1535,7 @@ impl VideoPage {
         self.quality_btn_rect =
             Rect::new(self.fullscreen_btn_rect.x - 10.0 - q_w, ctrl_y, q_w, btn_h);
 
-        let time_x = self.play_btn_rect.right() + 12.0;
+        let time_x = controls_right + 12.0;
         let time_w = (self.quality_btn_rect.x - time_x - 10.0).max(80.0);
         self.time_rect = Rect::new(time_x, ctrl_y + 10.0, time_w, 22.0);
 
@@ -1464,6 +1596,8 @@ impl VideoPage {
     fn hit_hud_button(&self, pos: Point) -> Option<HudHit> {
         if self.play_btn_rect.contains(pos) {
             Some(HudHit::PlayPause)
+        } else if self.volume_btn_rect.contains(pos) {
+            Some(HudHit::Volume)
         } else if self.quality_btn_rect.contains(pos) {
             Some(HudHit::Quality)
         } else if self.fullscreen_btn_rect.contains(pos) {
@@ -1480,6 +1614,9 @@ impl VideoPage {
         match hit {
             HudHit::PlayPause => {
                 self.apply_hud_command(ctx, HudCommand::TogglePlay, now_ms);
+            }
+            HudHit::Volume => {
+                self.toggle_mute(ctx);
             }
             HudHit::Quality => {
                 if !self.available_qualities.is_empty() {
@@ -1834,20 +1971,28 @@ impl VideoPage {
             ctx.fill_rect(Rect::new(pc.x - 6.0, pc.y - 8.0, 4.0, 16.0), Color::WHITE);
             ctx.fill_rect(Rect::new(pc.x + 2.0, pc.y - 8.0, 4.0, 16.0), Color::WHITE);
         } else {
-            // `►` (U+25BA) гарантированно есть в Segoe UI Windows 8.1.
-            ctx.draw_text(
-                "►",
-                Rect::new(
-                    self.play_btn_rect.x + 2.0,
-                    self.play_btn_rect.y + 9.0,
-                    self.play_btn_rect.width - 2.0,
-                    24.0,
-                ),
-                TextStyle::Subheading,
-                Color::WHITE,
-                TextAlign::Center,
-                false,
+            draw_play_triangle(ctx, pc, 16.0, Color::WHITE);
+        }
+
+        // 5a. Громкость: динамик и ползунок.
+        self.render_hud_button_bg(ctx, self.volume_btn_rect, HudHit::Volume, false);
+        draw_speaker_icon(
+            ctx,
+            self.volume_btn_rect.center(),
+            self.volume,
+            Color::WHITE,
+        );
+        if !self.volume_slider_rect.is_empty() {
+            let r = self.volume_slider_rect;
+            let cy = r.center().y;
+            let (x0, w) = (r.x + 8.0, r.width - 16.0);
+            ctx.fill_rect(
+                Rect::new(x0, cy - 2.0, w, 4.0),
+                Color::WHITE.with_alpha(0.35),
             );
+            ctx.fill_rect(Rect::new(x0, cy - 2.0, w * self.volume, 4.0), theme.accent);
+            let knob_r = if self.volume_drag.is_some() { 9.0 } else { 7.0 };
+            ctx.fill_circle(Point::new(x0 + w * self.volume, cy), knob_r, Color::WHITE);
         }
 
         // 6. Позиция / длительность (или бейдж эфира).
@@ -2670,19 +2815,25 @@ impl VideoPage {
             y += 4.0;
         }
 
-        let ch_btn_w = (left_w * 0.40).clamp(160.0, 300.0);
+        // Ширина кнопок «Описание» и «Комментарии» — по длине подписи (оценка: в раскладке
+        // нет измерения текста), канал получает остаток (длинное имя канала обрезается).
+        let est = |t: &str| t.chars().count() as f32 * 7.8 + 34.0;
+        let desc_w = est(&self.str_desc_more)
+            .max(est(&self.str_desc_less))
+            .clamp(120.0, 230.0);
+        let cm_w = est(&self.comments_btn.label).clamp(120.0, 200.0);
+        let ch_btn_w = (left_w - desc_w - cm_w - 24.0).clamp(150.0, 340.0);
         self.open_channel_btn
             .set_rect(Rect::new(left, y, ch_btn_w, 42.0));
 
-        let small_w = ((left_w - ch_btn_w - 24.0) * 0.5).clamp(120.0, 210.0);
         let desc_btn_x = self.open_channel_btn.rect.right() + 12.0;
         self.desc_toggle_btn
-            .set_rect(Rect::new(desc_btn_x, y, small_w, 42.0));
+            .set_rect(Rect::new(desc_btn_x, y, desc_w, 42.0));
         // Комментарии (4.3): загружаются только по нажатию, на отдельной странице.
         self.comments_btn.set_rect(Rect::new(
             self.desc_toggle_btn.rect.right() + 12.0,
             y,
-            small_w,
+            cm_w,
             42.0,
         ));
 
@@ -3281,6 +3432,30 @@ impl Page for VideoPage {
         } = ev
         {
             if !modifiers.ctrl && !modifiers.alt {
+                // Громкость: ↑/↓ — по 10 %, M — «Без звука».
+                let vol_step = match key {
+                    Key::Up => Some(0.1),
+                    Key::Down => Some(-0.1),
+                    _ => None,
+                };
+                if let Some(step) = vol_step {
+                    let v = (self.volume + step).clamp(0.0, 1.0);
+                    self.set_volume_pos(ctx, v);
+                    self.save_volume(ctx);
+                    let was_vis = self.auto_hide.is_visible();
+                    self.auto_hide.activity(now_ms);
+                    if !was_vis {
+                        self.sync_sb_overlay_rects();
+                    }
+                    ctx.request_redraw();
+                    return true;
+                }
+                if *key == Key::AlphaNum('M') && !*repeat {
+                    self.toggle_mute(ctx);
+                    self.auto_hide.activity(now_ms);
+                    ctx.request_redraw();
+                    return true;
+                }
                 if let Some(kstr) = key_to_hud_str(*key) {
                     if let Some(cmd) = key_command(kstr) {
                         if *repeat && !matches!(cmd, HudCommand::SeekBy(_)) {
@@ -3290,6 +3465,29 @@ impl Page for VideoPage {
                         return true;
                     }
                 }
+            }
+        }
+
+        // 1a. Перетаскивание ползунка громкости.
+        if let Some(pid) = self.volume_drag {
+            match ev {
+                InputEvent::PointerMove {
+                    pos, pointer_id, ..
+                } if *pointer_id == pid => {
+                    self.set_volume_from_x(ctx, pos.x);
+                    self.auto_hide.activity(now_ms);
+                    return true;
+                }
+                InputEvent::PointerUp { pointer_id, .. }
+                | InputEvent::PointerCancel { pointer_id }
+                    if *pointer_id == pid =>
+                {
+                    self.volume_drag = None;
+                    self.save_volume(ctx);
+                    ctx.request_redraw();
+                    return true;
+                }
+                _ => {}
             }
         }
 
@@ -3517,6 +3715,13 @@ impl Page for VideoPage {
                     ..
                 } if self.video_rect.contains(*pos) => {
                     if self.auto_hide.is_visible() {
+                        if self.volume_slider_rect.contains(*pos) {
+                            self.volume_drag = Some(*pointer_id);
+                            self.set_volume_from_x(ctx, pos.x);
+                            self.auto_hide.activity(now_ms);
+                            ctx.request_redraw();
+                            return true;
+                        }
                         if let Some(hit) = self.hit_hud_button(*pos) {
                             self.auto_hide.activity(now_ms);
                             self.pressed_hud_btn = Some((hit, *pointer_id));
