@@ -1203,14 +1203,15 @@ fn run_captions_test(video_id: Option<String>, app_version: &str) -> i32 {
     };
     let rt = runtime();
     let ui = captions::tracks_for_ui(&streams.captions, "ru");
+    // По одной дорожке каждого вида: ручная, автоматическая, автоперевод (видно, что именно ограничивает YouTube).
     let picks = [
-        ui.iter()
-            .find(|t| t.kind != CaptionKind::AutoTranslated)
-            .copied(),
-        captions::preferred_track(&ui, "ru"),
+        ui.iter().find(|t| t.kind == CaptionKind::Manual).copied(),
+        ui.iter().find(|t| t.kind == CaptionKind::Auto).copied(),
+        captions::preferred_track(&ui, "ru").filter(|t| t.kind == CaptionKind::AutoTranslated),
     ];
     let mut failed = 0;
     for t in picks.into_iter().flatten() {
+        std::thread::sleep(std::time::Duration::from_millis(800));
         let t0 = Instant::now();
         match rt.block_on(captions::fetch_cues(&http, t)) {
             Ok(cues) => {
