@@ -351,6 +351,8 @@ pub struct VideoPage {
     play_btn_rect: Rect,
     volume_btn_rect: Rect,
     volume_slider_rect: Rect,
+    /// Открыть сразу в режиме «только звук» (флаг `--audio-only` для проверки).
+    start_audio_only: bool,
     /// Положение ползунка громкости 0..1 (сохраняется в настройках).
     volume: f32,
     /// Громкость до «Без звука» (кнопка динамика возвращает её).
@@ -543,6 +545,7 @@ impl VideoPage {
             hud_bar_rect: Rect::default(),
             play_btn_rect: Rect::default(),
             volume_btn_rect: Rect::default(),
+            start_audio_only: false,
             volume_slider_rect: Rect::default(),
             volume: services::settings().volume.clamp(0.0, 1.0),
             volume_before_mute: 1.0,
@@ -995,7 +998,13 @@ impl VideoPage {
         let base = self
             .active_quality
             .as_ref()
-            .map(|q| q.label(&self.str_progressive_suffix))
+            .map(|q| {
+                if q.is_audio_only() {
+                    format!("♪ {}", metro_ui::strings(self.lang).quality_audio_only)
+                } else {
+                    q.label(&self.str_progressive_suffix)
+                }
+            })
             .unwrap_or_else(|| self.str_quality_auto.clone());
         if self.available_qualities.len() > 1 {
             format!("{base} ▴")
@@ -1118,14 +1127,19 @@ impl VideoPage {
             0.0
         };
 
+        if self.start_audio_only && self.active_quality.is_none() {
+            self.active_quality = streams.audio_only_option();
+        }
         let choice = self
             .active_quality
             .clone()
             .filter(|prev| {
-                self.player
-                    .as_ref()
-                    .map(|p| streams.quality_options(p.codec_caps()).contains(prev))
-                    .unwrap_or(false)
+                (prev.is_audio_only() && streams.audio_only_option().as_ref() == Some(prev))
+                    || self
+                        .player
+                        .as_ref()
+                        .map(|p| streams.quality_options(p.codec_caps()).contains(prev))
+                        .unwrap_or(false)
             })
             .map(QualityChoice::Option)
             .unwrap_or(QualityChoice::Auto {
@@ -1522,6 +1536,12 @@ impl VideoPage {
         }
     }
 
+    /// Начать воспроизведение со звука без видео (проверка `--audio-only`).
+    pub fn with_audio_only(mut self) -> Self {
+        self.start_audio_only = true;
+        self
+    }
+
     /// Субтитры и главы нового ролика; сохранённый язык включает дорожку сам.
     fn init_captions(
         &mut self,
@@ -1641,7 +1661,13 @@ impl VideoPage {
             return self
                 .available_qualities
                 .get(idx)
-                .map(|o| o.label(&self.str_progressive_suffix))
+                .map(|o| {
+                    if o.is_audio_only() {
+                        format!("♪ {}", metro_ui::strings(self.lang).quality_audio_only)
+                    } else {
+                        o.label(&self.str_progressive_suffix)
+                    }
+                })
                 .unwrap_or_default();
         }
         let s = metro_ui::strings(self.lang);
@@ -1672,6 +1698,34 @@ impl VideoPage {
                 .get(idx)
                 .is_some_and(|o| self.active_quality.as_ref() == Some(o))
         }
+    }
+
+    /// «Только звук»: заставка видео (затемнённая) и подпись вместо картинки.
+    fn render_audio_only_poster(&self, ctx: &mut RenderContext<'_>) {
+        let vr = self.video_rect;
+        if vr.is_empty() || self.card.id.is_empty() {
+            return;
+        }
+        // hqdefault 4:3 с чёрными полосами: вписываем по высоте и обрезаем по краям видеообласти.
+        let h = vr.height;
+        let w = h * 4.0 / 3.0;
+        let img = Rect::new(vr.x + (vr.width - w) * 0.5, vr.y, w, h);
+        let url = yt_core::thumbs::video_thumb(&self.card.id, yt_core::thumbs::ThumbSize::High);
+        let scale = ctx.dpi_scale();
+        let key = ImageKey::new(url, (w * scale) as u32, (h * scale) as u32);
+        ctx.push_clip(vr);
+        ctx.draw_image(img, &key);
+        ctx.pop_clip();
+        ctx.fill_rect(vr, Color::from_rgba_u8(0, 0, 0, 150));
+        let s = metro_ui::strings(self.lang);
+        ctx.draw_text(
+            &format!("♪  {}", s.quality_audio_only),
+            Rect::new(vr.x, vr.y + vr.height * 0.36, vr.width, 40.0),
+            TextStyle::SectionTitle,
+            Color::WHITE,
+            TextAlign::Center,
+            false,
+        );
     }
 
     /// Субтитры поверх видео: над панелью HUD, если она видна.
@@ -3505,6 +3559,14 @@ impl Page for VideoPage {
         } else {
             if !self.swapchain_attached && self.first_frame_ready {
                 ctx.fill_rect(self.video_rect, Color::BLACK);
+            }
+            if self.first_frame_ready
+                && self
+                    .active_quality
+                    .as_ref()
+                    .is_some_and(|q| q.is_audio_only())
+            {
+                self.render_audio_only_poster(ctx);
             }
             self.render_video_state_overlays(ctx);
             self.render_hud_overlay(ctx);
