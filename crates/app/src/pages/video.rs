@@ -41,7 +41,10 @@ use yt_core::{Item, VideoCard, VideoDetails};
 use crate::pages::dearrow_ui;
 use crate::pages::settings::{rgb_u32_to_color, SettingsPage};
 use crate::pages::{page_left_margin, ChannelPage, LiveSelftest, SelftestMode, SelftestStep};
-use crate::services::{self, BrandingReady, DataRequest, DataResult, EngineUpdateReply};
+use crate::services::{
+    self, AccountMode, BrandingReady, DataRequest, DataResult, EngineUpdateReply,
+};
+use yt_core::dataapi::Rating;
 
 /// Периодический таймер опроса плеера, `TapDetector`, `AutoHide` и сохранения истории (100 мс).
 const HUD_TICK_TIMER_ID: u32 = 301;
@@ -329,6 +332,18 @@ pub struct VideoPage {
     subscribe_btn: Button,
     str_subscribe: String,
     str_subscribed: String,
+
+    // Действия аккаунта (вход через cookies или Google): оценка и «Смотреть позже».
+    account_mode: AccountMode,
+    like_btn: Button,
+    dislike_btn: Button,
+    watch_later_btn: Button,
+    my_rating: Rating,
+    in_watch_later: bool,
+    rate_ticket: Option<(u64, Rating)>,
+    my_rating_ticket: Option<u64>,
+    watch_later_ticket: Option<(u64, bool)>,
+    account_sub_ticket: Option<u64>,
     desc_close_btn: Button,
     error_action_btn: Button,
     replay_btn: Button,
@@ -524,6 +539,16 @@ impl VideoPage {
             subscribe_btn: Button::new(s.channel_subscribe, ButtonStyle::Accent),
             str_subscribe: s.channel_subscribe.to_string(),
             str_subscribed: s.channel_subscribed.to_string(),
+            account_mode: AccountMode::None,
+            like_btn: Button::new(s.account_like, ButtonStyle::Standard),
+            dislike_btn: Button::new(s.account_dislike, ButtonStyle::Standard),
+            watch_later_btn: Button::new(s.account_watch_later, ButtonStyle::Standard),
+            my_rating: Rating::None,
+            in_watch_later: false,
+            rate_ticket: None,
+            my_rating_ticket: None,
+            watch_later_ticket: None,
+            account_sub_ticket: None,
             desc_close_btn,
             error_action_btn,
             replay_btn,
@@ -959,6 +984,72 @@ impl VideoPage {
             name: self.channel_name().to_string(),
             avatar_url,
         })
+    }
+
+    /// Подписи и стиль кнопок аккаунта по текущему состоянию.
+    fn sync_account_btns(&mut self) {
+        let s = metro_ui::strings(self.lang);
+        let mark = |on: bool, label: &str| {
+            if on {
+                format!("✓ {label}")
+            } else {
+                label.to_string()
+            }
+        };
+        self.like_btn
+            .set_label(mark(self.my_rating == Rating::Like, s.account_like));
+        self.like_btn.style = if self.my_rating == Rating::Like {
+            ButtonStyle::Accent
+        } else {
+            ButtonStyle::Standard
+        };
+        self.dislike_btn
+            .set_label(mark(self.my_rating == Rating::Dislike, s.account_dislike));
+        self.dislike_btn.style = if self.my_rating == Rating::Dislike {
+            ButtonStyle::Accent
+        } else {
+            ButtonStyle::Standard
+        };
+        self.watch_later_btn
+            .set_label(mark(self.in_watch_later, s.account_watch_later));
+        self.watch_later_btn.style = if self.in_watch_later {
+            ButtonStyle::Accent
+        } else {
+            ButtonStyle::Standard
+        };
+        let busy_rate = self.rate_ticket.is_some();
+        self.like_btn.enabled = !busy_rate;
+        self.dislike_btn.enabled = !busy_rate;
+        self.watch_later_btn.enabled = self.watch_later_ticket.is_none();
+    }
+
+    fn account_rate(&mut self, ctx: &mut PageContext<'_>, pressed: Rating) {
+        if self.rate_ticket.is_some() || self.card.id.is_empty() {
+            return;
+        }
+        let new = if self.my_rating == pressed {
+            Rating::None
+        } else {
+            pressed
+        };
+        let prev = self.my_rating;
+        self.my_rating = new;
+        let t = services::request(ctx, DataRequest::AccountRate(self.card.id.clone(), new));
+        self.rate_ticket = Some((t, prev));
+        self.sync_account_btns();
+        ctx.request_redraw();
+    }
+
+    fn account_watch_later(&mut self, ctx: &mut PageContext<'_>) {
+        if self.watch_later_ticket.is_some() || self.card.id.is_empty() {
+            return;
+        }
+        let add = !self.in_watch_later;
+        self.in_watch_later = add;
+        let t = services::request(ctx, DataRequest::WatchLaterEdit(self.card.id.clone(), add));
+        self.watch_later_ticket = Some((t, add));
+        self.sync_account_btns();
+        ctx.request_redraw();
     }
 
     fn sync_subscribe_btn(&mut self) {
@@ -3235,6 +3326,25 @@ impl VideoPage {
             y = y.max(meta_y + 50.0);
         }
 
+        // Ряд действий аккаунта (оценка, «Смотреть позже») — только после входа.
+        if self.account_mode != AccountMode::None {
+            let w = ((left_w - 24.0) / 3.0).clamp(120.0, 200.0);
+            self.like_btn.set_rect(Rect::new(left, y, w, 40.0));
+            self.dislike_btn
+                .set_rect(Rect::new(left + w + 12.0, y, w, 40.0));
+            self.watch_later_btn
+                .set_rect(if self.account_mode == AccountMode::Cookies {
+                    Rect::new(left + (w + 12.0) * 2.0, y, w, 40.0)
+                } else {
+                    Rect::default()
+                });
+            y += 48.0;
+        } else {
+            self.like_btn.set_rect(Rect::default());
+            self.dislike_btn.set_rect(Rect::default());
+            self.watch_later_btn.set_rect(Rect::default());
+        }
+
         // Ширина кнопок «Описание» и «Комментарии» — по длине подписи (оценка: в раскладке
         // нет измерения текста), канал получает остаток (длинное имя канала обрезается).
         let est = |t: &str| t.chars().count() as f32 * 8.6 + 40.0;
@@ -3283,6 +3393,19 @@ impl Page for VideoPage {
         self.str_subscribe = ctx.strings().channel_subscribe.to_string();
         self.str_subscribed = ctx.strings().channel_subscribed.to_string();
         self.sync_subscribe_btn();
+        let mode = services::account_mode();
+        if mode != self.account_mode {
+            self.account_mode = mode;
+            // Через Google узнаём свою оценку (через cookies её не видно — считаем «нет»).
+            if mode == AccountMode::OAuth && !self.card.id.is_empty() {
+                self.my_rating_ticket = Some(services::request(
+                    ctx,
+                    DataRequest::Rating(self.card.id.clone()),
+                ));
+            }
+            self.layout_below_video();
+        }
+        self.sync_account_btns();
         let s = ctx.strings();
         self.sync_strings(s);
 
@@ -3701,6 +3824,15 @@ impl Page for VideoPage {
         self.comments_btn.render(ctx);
         if !self.subscribe_btn.rect.is_empty() {
             self.subscribe_btn.render(ctx);
+        }
+        for b in [
+            &mut self.like_btn,
+            &mut self.dislike_btn,
+            &mut self.watch_later_btn,
+        ] {
+            if !b.rect.is_empty() {
+                b.render(ctx);
+            }
         }
 
         let desc = self.description_text().to_string();
@@ -4266,6 +4398,40 @@ impl Page for VideoPage {
             ctx.request_redraw();
         }
 
+        // 5.8. Оценка и «Смотреть позже» (после входа).
+        if self.account_mode != AccountMode::None {
+            let (d1, like) = if self.like_btn.rect.is_empty() {
+                (false, false)
+            } else {
+                self.like_btn.on_input(ev)
+            };
+            let (d2, dislike) = if self.dislike_btn.rect.is_empty() {
+                (false, false)
+            } else {
+                self.dislike_btn.on_input(ev)
+            };
+            let (d3, wl) = if self.watch_later_btn.rect.is_empty() {
+                (false, false)
+            } else {
+                self.watch_later_btn.on_input(ev)
+            };
+            if d1 || d2 || d3 {
+                ctx.request_redraw();
+            }
+            if like {
+                self.account_rate(ctx, Rating::Like);
+                return true;
+            }
+            if dislike {
+                self.account_rate(ctx, Rating::Dislike);
+                return true;
+            }
+            if wl {
+                self.account_watch_later(ctx);
+                return true;
+            }
+        }
+
         // 5.9. «Подписаться / Вы подписаны».
         if !self.subscribe_btn.rect.is_empty() {
             let (sb_dirty, sb_clicked) = self.subscribe_btn.on_input(ev);
@@ -4276,6 +4442,13 @@ impl Page for VideoPage {
                 if let Some(ch) = self.subscribable_channel() {
                     let now = services::toggle_local_subscription(ctx, &ch);
                     self.sync_subscribe_btn();
+                    // После входа подписываем и в аккаунте YouTube (локальная подписка остаётся).
+                    if self.account_mode != AccountMode::None {
+                        self.account_sub_ticket = Some(services::request(
+                            ctx,
+                            DataRequest::AccountSubscribe(ch.id.clone(), now),
+                        ));
+                    }
                     let s = ctx.strings();
                     ctx.show_toast(
                         if now {
@@ -4560,6 +4733,79 @@ impl Page for VideoPage {
                             self.skip_tracker = SkipTracker::new(segs);
                             self.layout_below_video();
                             ctx.request_redraw();
+                        }
+                        return;
+                    }
+                }
+
+                // Ответы действий аккаунта.
+                if let Some(ticket) = self.my_rating_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.my_rating_ticket = None;
+                        if let Ok(DataResult::Rating(r)) = reply {
+                            if self.rate_ticket.is_none() {
+                                self.my_rating = r;
+                                self.sync_account_btns();
+                                ctx.request_redraw();
+                            }
+                        }
+                        return;
+                    }
+                }
+                if let Some((ticket, prev)) = self.rate_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.rate_ticket = None;
+                        if let Err(e) = reply {
+                            platform::logging::warn(&format!(
+                                "video_page account_rate failed: {}",
+                                e.detail
+                            ));
+                            self.my_rating = prev;
+                            ctx.show_toast(ctx.strings().account_action_failed.to_string());
+                        }
+                        self.sync_account_btns();
+                        ctx.request_redraw();
+                        return;
+                    }
+                }
+                if let Some((ticket, add)) = self.watch_later_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.watch_later_ticket = None;
+                        match reply {
+                            Ok(_) => {
+                                let s = ctx.strings();
+                                ctx.show_toast(
+                                    if add {
+                                        s.account_watch_later_added
+                                    } else {
+                                        s.account_watch_later_removed
+                                    }
+                                    .to_string(),
+                                );
+                            }
+                            Err(e) => {
+                                platform::logging::warn(&format!(
+                                    "video_page watch_later failed: {}",
+                                    e.detail
+                                ));
+                                self.in_watch_later = !add;
+                                ctx.show_toast(ctx.strings().account_action_failed.to_string());
+                            }
+                        }
+                        self.sync_account_btns();
+                        ctx.request_redraw();
+                        return;
+                    }
+                }
+                if let Some(ticket) = self.account_sub_ticket {
+                    if let Some(reply) = services::take_reply(&other, ticket) {
+                        self.account_sub_ticket = None;
+                        if let Err(e) = reply {
+                            platform::logging::warn(&format!(
+                                "video_page account_subscribe failed: {}",
+                                e.detail
+                            ));
+                            ctx.show_toast(ctx.strings().account_subscribe_failed.to_string());
                         }
                         return;
                     }
