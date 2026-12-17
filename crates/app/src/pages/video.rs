@@ -271,6 +271,10 @@ pub struct VideoPage {
     open_channel_btn: Button,
     desc_toggle_btn: Button,
     comments_btn: Button,
+    /// «Подписаться / Вы подписаны» (подписки без входа, `services::local_subs`).
+    subscribe_btn: Button,
+    str_subscribe: String,
+    str_subscribed: String,
     desc_close_btn: Button,
     error_action_btn: Button,
     replay_btn: Button,
@@ -453,6 +457,9 @@ impl VideoPage {
             open_channel_btn,
             desc_toggle_btn,
             comments_btn: Button::new(s.comments_button, ButtonStyle::Standard),
+            subscribe_btn: Button::new(s.channel_subscribe, ButtonStyle::Accent),
+            str_subscribe: s.channel_subscribe.to_string(),
+            str_subscribed: s.channel_subscribed.to_string(),
             desc_close_btn,
             error_action_btn,
             replay_btn,
@@ -870,6 +877,38 @@ impl VideoPage {
             }
         }
         &self.card.channel.id
+    }
+
+    /// Канал видео для подписки без входа (только id вида `UC…`).
+    fn subscribable_channel(&self) -> Option<yt_core::ChannelRef> {
+        let id = self.channel_id();
+        if !yt_core::local_subs::is_channel_id(id) {
+            return None;
+        }
+        let avatar_url = self
+            .details
+            .as_ref()
+            .and_then(|d| d.channel.avatar_url.clone())
+            .or_else(|| self.card.channel.avatar_url.clone());
+        Some(yt_core::ChannelRef {
+            id: id.to_string(),
+            name: self.channel_name().to_string(),
+            avatar_url,
+        })
+    }
+
+    fn sync_subscribe_btn(&mut self) {
+        let subscribed = self
+            .subscribable_channel()
+            .is_some_and(|c| services::local_subs().contains(&c.id));
+        if subscribed {
+            self.subscribe_btn
+                .set_label(format!("✓ {}", self.str_subscribed));
+            self.subscribe_btn.style = ButtonStyle::Standard;
+        } else {
+            self.subscribe_btn.set_label(self.str_subscribe.clone());
+            self.subscribe_btn.style = ButtonStyle::Accent;
+        }
     }
 
     fn channel_name(&self) -> &str {
@@ -2804,15 +2843,36 @@ impl VideoPage {
             self.full_video_badge_rect = Rect::default();
         }
 
-        self.meta_rect = Rect::new(left, y, left_w, 20.0);
+        // «Подписаться» — справа от строки просмотров и оценок.
+        let sub_w = if self.subscribable_channel().is_some() {
+            190.0
+        } else {
+            0.0
+        };
+        let info_w = if sub_w > 0.0 {
+            (left_w - sub_w - 12.0).max(160.0)
+        } else {
+            left_w
+        };
+        let meta_y = y;
+        self.subscribe_btn.set_rect(if sub_w > 0.0 {
+            Rect::new(left + left_w - sub_w, meta_y + 2.0, sub_w, 40.0)
+        } else {
+            Rect::default()
+        });
+
+        self.meta_rect = Rect::new(left, y, info_w, 20.0);
         y = self.meta_rect.bottom() + 6.0;
 
         if self.has_visible_votes() {
-            self.votes_rect = Rect::new(left, y, left_w, 42.0);
+            self.votes_rect = Rect::new(left, y, info_w, 42.0);
             y = self.votes_rect.bottom() + 8.0;
         } else {
             self.votes_rect = Rect::default();
             y += 4.0;
+        }
+        if sub_w > 0.0 {
+            y = y.max(meta_y + 50.0);
         }
 
         // Ширина кнопок «Описание» и «Комментарии» — по длине подписи (оценка: в раскладке
@@ -2860,6 +2920,9 @@ impl Page for VideoPage {
             self.sponsor_fetched = false;
         }
         self.extras_settings = new_settings;
+        self.str_subscribe = ctx.strings().channel_subscribe.to_string();
+        self.str_subscribed = ctx.strings().channel_subscribed.to_string();
+        self.sync_subscribe_btn();
         let s = ctx.strings();
         self.sync_strings(s);
 
@@ -3276,6 +3339,9 @@ impl Page for VideoPage {
 
         self.open_channel_btn.render(ctx);
         self.comments_btn.render(ctx);
+        if !self.subscribe_btn.rect.is_empty() {
+            self.subscribe_btn.render(ctx);
+        }
 
         let desc = self.description_text().to_string();
         if !desc.is_empty() {
@@ -3831,6 +3897,30 @@ impl Page for VideoPage {
             ctx.request_redraw();
         }
 
+        // 5.9. «Подписаться / Вы подписаны».
+        if !self.subscribe_btn.rect.is_empty() {
+            let (sb_dirty, sb_clicked) = self.subscribe_btn.on_input(ev);
+            if sb_dirty {
+                ctx.request_redraw();
+            }
+            if sb_clicked {
+                if let Some(ch) = self.subscribable_channel() {
+                    let now = services::toggle_local_subscription(ctx, &ch);
+                    self.sync_subscribe_btn();
+                    let s = ctx.strings();
+                    ctx.show_toast(
+                        if now {
+                            s.channel_subscribed_toast
+                        } else {
+                            s.channel_unsubscribed_toast
+                        }
+                        .to_string(),
+                    );
+                }
+                return true;
+            }
+        }
+
         // 6. Кнопка канала.
         let (ch_dirty, ch_clicked) = self.open_channel_btn.on_input(ev);
         if ch_dirty {
@@ -4070,6 +4160,8 @@ impl Page for VideoPage {
                                     }
                                 }
                                 self.details = Some(*details);
+                                self.sync_subscribe_btn();
+                                self.layout_below_video();
                                 ctx.request_redraw();
                             }
                             Err(e) => {
