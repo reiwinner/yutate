@@ -20,6 +20,8 @@ const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
 const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 const OFN_EXPLORER: u32 = 0x0008_0000;
+/// Не добавлять выбранный файл в «Недавние документы» (программа не оставляет следов в профиле, D-026).
+const OFN_DONTADDTORECENT: u32 = 0x0200_0000;
 
 /// Размер буфера пути к выбранному файлу (UTF-16 символов).
 const FILE_BUF_LEN: usize = 4096;
@@ -146,7 +148,8 @@ pub fn open_file_dialog(
                         | OFN_FILEMUSTEXIST
                         | OFN_PATHMUSTEXIST
                         | OFN_NOCHANGEDIR
-                        | OFN_HIDEREADONLY,
+                        | OFN_HIDEREADONLY
+                        | OFN_DONTADDTORECENT,
                     n_file_offset: 0,
                     n_file_extension: 0,
                     lpstr_def_ext: null(),

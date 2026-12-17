@@ -34,7 +34,7 @@ struct MiniDumpExceptionInformation {
 }
 
 /// Устанавливает глобальный хук паник Rust и `SetUnhandledExceptionFilter` (Windows XP+).
-/// При панике записывает сообщение, бэктрейс в лог и создаёт мини-дамп в `%LOCALAPPDATA%\Yutate\logs\`.
+/// При панике записывает сообщение, бэктрейс в лог и создаёт мини-дамп в `<папка exe>\data\logs\`.
 pub fn install_crash_handlers() {
     if CRASH_HANDLER_INSTALLED.swap(true, Ordering::SeqCst) {
         return;
@@ -96,7 +96,7 @@ unsafe extern "system" fn unhandled_exception_filter(
     EXCEPTION_CONTINUE_SEARCH
 }
 
-/// Записывает мини-дамп текущего процесса в `%LOCALAPPDATA%\Yutate\logs\crash-<ts>.dmp`.
+/// Записывает мини-дамп текущего процесса в `<папка exe>\data\logs\crash-<ts>.dmp`.
 /// `dbghelp.dll` загружается динамически (Windows XP+), не попадая в таблицу импорта `.exe`.
 pub fn write_minidump(exception_pointers: *const EXCEPTION_POINTERS) -> Result<PathBuf, String> {
     let dir = paths::logs_dir();

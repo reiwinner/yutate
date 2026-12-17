@@ -7,15 +7,16 @@ use std::process::Command;
 
 use updater::app_update::{AppUpdater, Channel};
 
-use crate::cli_tools::local_data_dir;
-
 const MAX_NOTES_BYTES: usize = 32 * 1024;
 const NOTES_FILE: &str = "notes.txt";
 
-/// Папки обновления: программа — рядом с exe, рабочая — `%LOCALAPPDATA%\Yutate\update`.
+/// Папки обновления: программа — рядом с exe, распаковка — `%TEMP%\Yutate\update`.
 pub fn updater() -> Option<AppUpdater> {
     let install = platform::paths::exe_dir()?;
-    Some(AppUpdater::new(install, local_data_dir().join("update")))
+    Some(AppUpdater::new(
+        install,
+        platform::paths::temp_root().join("update"),
+    ))
 }
 
 /// Канал из настроек.

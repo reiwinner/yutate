@@ -4,7 +4,7 @@
 //! - загрузка через общий `reqwest::Client` (`rustls`/`ring` + `webpki-roots`, до 6 параллельных загрузок);
 //! - фоновый декод и масштабирование через 2 MTA-потока WIC (`WicDecoder`, ≤ 4096 px);
 //! - LRU-кэш в памяти с жёстким лимитом ~40 МиБ (`Arc<DecodedBitmap>`);
-//! - LRU-кэш сырых JPEG/PNG на диске в `%LOCALAPPDATA%\Yutate\cache\images\` с лимитом ~200 МиБ.
+//! - LRU-кэш сырых JPEG/PNG на диске в `%TEMP%\Yutate\cache\images\` с лимитом ~200 МиБ.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;

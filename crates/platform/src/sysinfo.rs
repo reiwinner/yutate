@@ -135,7 +135,7 @@ impl SystemInfo {
             self.working_set_mib, self.peak_working_set_mib, self.commit_mib
         ));
         out.push_str(&format!(
-            "Free space (LOCALAPPDATA): {}\n",
+            "Free space (data dir): {}\n",
             format_mib_opt(self.data_dir_free_mib)
         ));
         out.push_str(&format!(

@@ -3,7 +3,7 @@
 //!
 //! Раскладка:
 //! - `<exe>\tools\yt-dlp\` — версия из архива (может быть только для чтения);
-//! - `%LOCALAPPDATA%\Yutate\engine\yt-dlp\<версия>\` — скачанные версии, `state.json` — что активно.
+//! - `<папка exe>\data\engine\yt-dlp\<версия>\` — скачанные версии, `state.json` — что активно.
 //!
 //! Обновление скачивает `yt-dlp_win_x86.zip` (распакованная сборка стартует в 2–3 раза быстрее
 //! однофайловой, 0.3) и копирует app-local UCRT из комплектной версии (R14).
@@ -38,7 +38,7 @@ pub const FAILURES_BEFORE_ROLLBACK: u32 = 3;
 pub struct EngineLayout {
     /// `<exe>\tools\yt-dlp`.
     pub bundled_dir: PathBuf,
-    /// `%LOCALAPPDATA%\Yutate\engine\yt-dlp`.
+    /// `<папка exe>\data\engine\yt-dlp`.
     pub user_dir: PathBuf,
 }
 

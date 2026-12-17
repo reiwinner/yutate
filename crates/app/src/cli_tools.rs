@@ -134,11 +134,9 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Данные программы: `data` рядом с exe (переносной режим, D-026).
 pub fn local_data_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Yutate")
+    platform::paths::data_dir()
 }
 
 /// Где лежит комплектный и скачанные yt-dlp.
@@ -152,15 +150,14 @@ pub fn engine_layout() -> updater::EngineLayout {
 /// Раскладка по умолчанию: активный yt-dlp (скачанный или комплектный) и `tools\qjs.exe`.
 pub fn default_extractor_config(ytdlp: Option<String>, qjs: Option<String>) -> ExtractorConfig {
     let tools = exe_dir().join("tools");
-    let data = local_data_dir();
     ExtractorConfig::with_paths(
         ytdlp
             .map(PathBuf::from)
             .unwrap_or_else(|| engine_layout().active().exe),
         qjs.map(PathBuf::from)
             .unwrap_or_else(|| tools.join("qjs.exe")),
-        data.join("tmp"),
-        data.join("yt-dlp-cache"),
+        platform::paths::tmp_dir(),
+        platform::paths::temp_root().join("yt-dlp-cache"),
     )
 }
 
@@ -531,7 +528,7 @@ fn run_update_engine(force: bool, app_version: &str) -> i32 {
             return 1;
         }
     };
-    let work = local_data_dir().join("tmp");
+    let work = platform::paths::tmp_dir();
     let t = Instant::now();
     let res = runtime().block_on(layout.check_and_update(&http, force, move |exe| {
         updater::self_test_version(exe, &work, std::time::Duration::from_secs(90))

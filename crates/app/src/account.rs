@@ -2,10 +2,10 @@
 //!
 //! Клиент ищется так (первый найденный):
 //! 1. `oauth.json` рядом с `yutate.exe` (владелец кладёт его в папку вручную, в релиз и git он не входит);
-//! 2. `%LOCALAPPDATA%\Yutate\oauth.json` («свой client ID» для форков);
+//! 2. `<папка exe>\data\oauth.json` («свой client ID» для форков);
 //! 3. `oauth.local.json` рядом с exe или выше по папкам (до 5 уровней) — разработка в репозитории.
 //!
-//! Токены — в `%LOCALAPPDATA%\Yutate\account.bin`, зашифрованы DPAPI под пользователя Windows.
+//! Токены — в `<папка exe>\data\account.bin`, зашифрованы DPAPI под пользователя Windows.
 
 use std::fs;
 use std::path::PathBuf;

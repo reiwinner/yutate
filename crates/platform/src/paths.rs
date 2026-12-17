@@ -1,10 +1,15 @@
-//! Стандартные каталоги данных приложения Yutate (`%LOCALAPPDATA%\Yutate\`, Рабочий стол).
+//! Каталоги Yutate. Программа переносная и ничего не пишет в профиль пользователя:
+//! - данные (история, настройки, токены, подписки, скачанный yt-dlp, логи) — в папке `data`
+//!   рядом с `yutate.exe`; если туда нельзя писать (например, «Program Files») — в
+//!   `%TEMP%\Yutate\data` (с записью в лог);
+//! - кэши и временные файлы (картинки, кэш yt-dlp, распаковка обновлений) — в `%TEMP%\Yutate`;
+//! - на Рабочий стол — только «Отчёт для разработчика», когда пользователь сам его просит.
 //! Использует динамическую загрузку `shell32.dll!SHGetKnownFolderPath`, чтобы не расширять
 //! статическую таблицу импорта `.exe` (AGENTS.md, правило 11).
 
 use std::ffi::c_void;
 use std::mem::transmute;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::{s, w, GUID, HRESULT, PWSTR};
 use windows::Win32::Foundation::{FreeLibrary, S_OK};
@@ -14,33 +19,100 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 /// `FOLDERID_Desktop` (`{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}`, Windows Vista+).
 const FOLDERID_DESKTOP: GUID = GUID::from_u128(0xB4BFCC3A_DB2C_424C_B029_7FE99A87C641);
 
-/// Корневой каталог данных пользователя: `%LOCALAPPDATA%\Yutate`.
-pub fn app_data_dir() -> PathBuf {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        PathBuf::from(local).join("Yutate")
-    } else if let Some(profile) = std::env::var_os("USERPROFILE") {
-        PathBuf::from(profile)
-            .join("AppData")
-            .join("Local")
-            .join("Yutate")
-    } else {
-        std::env::temp_dir().join("Yutate")
+static DATA_DIR: std::sync::OnceLock<(PathBuf, bool)> = std::sync::OnceLock::new();
+
+fn writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
     }
+    let probe = dir.join(".yutate-write-test");
+    let ok = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
 }
 
-/// Каталог логов с ротацией: `%LOCALAPPDATA%\Yutate\logs`.
+fn resolve_data_dir() -> (PathBuf, bool) {
+    if let Some(dir) = exe_dir().map(|d| d.join("data")) {
+        if writable(&dir) {
+            return (dir, true);
+        }
+    }
+    (temp_root().join("data"), false)
+}
+
+/// Данные пользователя: `<папка exe>\data` (или `%TEMP%\Yutate\data`, если папка программы
+/// только для чтения — см. `data_dir_is_portable`).
+pub fn data_dir() -> PathBuf {
+    DATA_DIR.get_or_init(resolve_data_dir).0.clone()
+}
+
+/// `true`, если данные лежат рядом с exe; `false` — пришлось уйти во временную папку.
+pub fn data_dir_is_portable() -> bool {
+    DATA_DIR.get_or_init(resolve_data_dir).1
+}
+
+/// Старое имя `data_dir` (до перехода на переносной режим).
+pub fn app_data_dir() -> PathBuf {
+    data_dir()
+}
+
+/// Корень временных файлов: `%TEMP%\Yutate`.
+pub fn temp_root() -> PathBuf {
+    std::env::temp_dir().join("Yutate")
+}
+
+/// Каталог логов с ротацией и дампов: `<data>\logs`.
 pub fn logs_dir() -> PathBuf {
-    app_data_dir().join("logs")
+    data_dir().join("logs")
 }
 
-/// Каталог дискового кэша изображений: `%LOCALAPPDATA%\Yutate\cache\images`.
+/// Дисковый кэш изображений: `%TEMP%\Yutate\cache\images`.
 pub fn image_cache_dir() -> PathBuf {
-    app_data_dir().join("cache").join("images")
+    temp_root().join("cache").join("images")
 }
 
-/// Рабочий временный каталог (в том числе `current_dir` для yt-dlp): `%LOCALAPPDATA%\Yutate\tmp`.
+/// Рабочий временный каталог (в том числе `current_dir` для yt-dlp): `%TEMP%\Yutate\tmp`.
 pub fn tmp_dir() -> PathBuf {
-    app_data_dir().join("tmp")
+    temp_root().join("tmp")
+}
+
+/// Старый каталог данных `%LOCALAPPDATA%\Yutate` (версии до 17.12.2026) — только для переноса.
+pub fn legacy_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Yutate"))
+}
+
+/// Перенести данные из `%LOCALAPPDATA%\Yutate` в `data_dir()` один раз и убрать старую папку.
+/// Переносятся только файлы пользователя (история, настройки, токены, подписки); кэши,
+/// логи и скачанный yt-dlp не переносятся — они создадутся заново. Возвращает число файлов.
+pub fn migrate_legacy_data() -> usize {
+    const USER_FILES: [&str; 6] = [
+        "history.json",
+        "settings.json",
+        "account.bin",
+        "cookies.bin",
+        "subscriptions.json",
+        "oauth.json",
+    ];
+    let Some(old) = legacy_data_dir() else {
+        return 0;
+    };
+    let new = data_dir();
+    // Во временную папку (программа в «Program Files») не переносим — там данные недолговечны.
+    if !data_dir_is_portable() || !old.is_dir() || old == new {
+        return 0;
+    }
+    let _ = std::fs::create_dir_all(&new);
+    let mut moved = 0;
+    for f in USER_FILES {
+        let src = old.join(f);
+        let dst = new.join(f);
+        if src.is_file() && !dst.exists() && std::fs::copy(&src, &dst).is_ok() {
+            moved += 1;
+        }
+    }
+    // Всё в старой папке создано только Yutate: после копирования файлов пользователя удаляем её.
+    let _ = std::fs::remove_dir_all(&old);
+    moved
 }
 
 /// Каталог, в котором лежит текущий `yutate.exe`.

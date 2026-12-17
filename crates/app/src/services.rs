@@ -254,7 +254,7 @@ pub fn cached_subscription_feed() -> Option<SubscriptionFeedData> {
 #[derive(Debug)]
 pub struct HistorySaved(pub Result<(), String>);
 
-/// Локальная история (`%LOCALAPPDATA%\Yutate\history.json`), читается при первом обращении.
+/// Локальная история (`<папка exe>\data\history.json`), читается при первом обращении.
 pub fn history() -> MutexGuard<'static, History> {
     HISTORY
         .get_or_init(|| {
@@ -543,7 +543,7 @@ fn settings_path() -> std::path::PathBuf {
     crate::cli_tools::local_data_dir().join("settings.json")
 }
 
-/// Настройки пользователя (`%LOCALAPPDATA%\Yutate\settings.json`), читаются при первом обращении.
+/// Настройки пользователя (`<папка exe>\data\settings.json`), читаются при первом обращении.
 pub fn settings() -> MutexGuard<'static, yt_core::settings::Settings> {
     SETTINGS
         .get_or_init(|| Mutex::new(yt_core::settings::Settings::load(&settings_path())))
@@ -1176,7 +1176,7 @@ pub fn maybe_update_engine(ctx: &PageContext<'_>, force: bool) {
         return;
     }
     let http = ctx.http_client().clone();
-    let work = crate::cli_tools::local_data_dir().join("tmp");
+    let work = platform::paths::tmp_dir();
     ctx.spawn(async move {
         let result = layout
             .check_and_update(&http, force, move |exe| {
@@ -1388,7 +1388,7 @@ pub fn maybe_check_app_update(ctx: &PageContext<'_>, force: bool) {
 
 static LOCAL_SUBS: OnceLock<Mutex<yt_core::local_subs::LocalSubs>> = OnceLock::new();
 
-/// Подписки без входа (`%LOCALAPPDATA%\Yutate\subscriptions.json`), читаются при первом обращении.
+/// Подписки без входа (`<папка exe>\data\subscriptions.json`), читаются при первом обращении.
 pub fn local_subs() -> MutexGuard<'static, yt_core::local_subs::LocalSubs> {
     LOCAL_SUBS
         .get_or_init(|| {

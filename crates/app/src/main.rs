@@ -254,8 +254,7 @@ impl SimpleLogger {
 }
 
 fn default_log_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("Yutate").join("yutate.log"))
+    Some(platform::paths::logs_dir().join("probe.log"))
 }
 
 fn resolve_play_url(cli: &CliArgs) -> Result<Option<String>, String> {
@@ -616,6 +615,19 @@ fn main() {
     }
 
     // Заранее читаем `oauth.json`, DPAPI-токены, cookies и `settings.json` до входа в цикл окна, чтобы UI-поток не трогал диск.
+    // Переносной режим (D-026): данные старых версий из %LOCALAPPDATA%\Yutate — в `data` рядом с exe.
+    let migrated = platform::paths::migrate_legacy_data();
+    if migrated > 0 {
+        platform::logging::info(&format!(
+            "data: migrated {migrated} files from %LOCALAPPDATA%"
+        ));
+    }
+    if !platform::paths::data_dir_is_portable() {
+        platform::logging::warn(&format!(
+            "data: program folder is read-only, using {}",
+            platform::paths::data_dir().display()
+        ));
+    }
     let _ = account::session();
     let _ = account::cookie_jar();
     // После самообновления удаляем `*.old` в фоне.

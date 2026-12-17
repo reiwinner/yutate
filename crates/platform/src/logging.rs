@@ -1,4 +1,4 @@
-//! Потокобезопасное логирование в файл с ротацией (`%LOCALAPPDATA%\Yutate\logs\`)
+//! Потокобезопасное логирование в файл с ротацией (`<папка exe>\data\logs\`)
 //! и обязательной фильтрацией секретов (AGENTS.md, правило 6).
 
 use std::fs::{self, File, OpenOptions};
@@ -89,7 +89,7 @@ impl LoggerInner {
 
 static GLOBAL_LOGGER: OnceLock<Mutex<LoggerInner>> = OnceLock::new();
 
-/// Инициализирует глобальный логгер с ротацией в `%LOCALAPPDATA%\Yutate\logs\yutate.log`.
+/// Инициализирует глобальный логгер с ротацией в `<папка exe>\data\logs\yutate.log`.
 /// Если передан `explicit_mirror` (флаг `--log-file`), все записи дополнительно дублируются туда.
 pub fn init(explicit_mirror: Option<PathBuf>) -> PathBuf {
     let primary = paths::logs_dir().join("yutate.log");

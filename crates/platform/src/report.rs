@@ -15,7 +15,7 @@ const MAX_REPORT_LOG_BYTES: usize = 4 * 1024 * 1024;
 /// Максимальный размер одного включаемого мини-дампа (2 МиБ).
 const MAX_REPORT_DUMP_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Создаёт ZIP-архив `Yutate-report-YYYYMMDD-HHMMSS.zip` на Рабочем столе (или в `%LOCALAPPDATA%\Yutate\reports`
+/// Создаёт ZIP-архив `Yutate-report-YYYYMMDD-HHMMSS.zip` на Рабочем столе (или в `<папка exe>\data\Yutate\reports`
 /// при недоступности Рабочего стола). Выполнять на фоновом потоке, чтобы не блокировать UI!
 pub fn create_developer_report(app_version: &str, gpu: GpuSnapshot) -> Result<PathBuf, String> {
     let target_dir = resolve_report_dir();

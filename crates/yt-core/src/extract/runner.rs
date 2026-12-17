@@ -25,9 +25,9 @@ pub struct ExtractorConfig {
     pub ytdlp_exe: PathBuf,
     /// `…\tools\qjs.exe`.
     pub qjs_exe: PathBuf,
-    /// Рабочий каталог процесса: `%LOCALAPPDATA%\Yutate\tmp` (иначе yt-dlp падает в system32, 0.3).
+    /// Рабочий каталог процесса: `%TEMP%\Yutate\tmp` (иначе yt-dlp падает в system32, 0.3).
     pub work_dir: PathBuf,
-    /// `%LOCALAPPDATA%\Yutate\yt-dlp-cache`.
+    /// `%TEMP%\Yutate\yt-dlp-cache`.
     pub cache_dir: PathBuf,
     /// Файл cookies (Фаза 3). Без входа — `None`.
     pub cookies: Option<PathBuf>,

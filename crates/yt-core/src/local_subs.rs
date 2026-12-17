@@ -1,6 +1,6 @@
 //! Подписки без входа (Фаза 2): список каналов на этом компьютере, лента — через RSS каналов.
 //!
-//! Файл `%LOCALAPPDATA%\Yutate\subscriptions.json`. Можно перенести подписки из Google Takeout
+//! Файл `<папка exe>\data\subscriptions.json`. Можно перенести подписки из Google Takeout
 //! (`subscriptions.csv`: `Channel Id,Channel Url,Channel Title`) или из OPML (старый экспорт YouTube
 //! и RSS-читалок). Запись атомарная, битый файл → пустой список и копия `.bad`.
 

@@ -3,7 +3,7 @@
 //! 1. `check_latest` — список релизов `reiwinner/yutate`, самый новый по версии `yy.mm.dd.vv`
 //!    (предварительные — только если включён канал `PreRelease`), новее текущей?
 //! 2. `AppUpdater::download_and_stage` — архив `Yutate-<версия>-win-x86.zip` + `SHA256SUMS.txt`,
-//!    проверка SHA-256, распаковка в `%LOCALAPPDATA%\Yutate\update\<версия>\`, `staged.json`.
+//!    проверка SHA-256, распаковка в `%TEMP%\Yutate\update\<версия>\`, `staged.json`.
 //! 3. `AppUpdater::apply` — при перезапуске: каждый файл папки программы, который меняется,
 //!    переименовывается в `*.old` (Windows разрешает переименовать даже запущенный exe),
 //!    новый копируется на его место. Сбой посередине — всё возвращается из `*.old`.
@@ -12,7 +12,7 @@
 //!
 //! Файлы пользователя (`oauth.json`, история, токены, настройки) лежат не в архиве и не
 //! трогаются. Папку `tools\yt-dlp` архив тоже обновляет — это комплектная версия движка,
-//! скачанные версии в `%LOCALAPPDATA%` остаются как были.
+//! скачанные версии в `data\\engine` остаются как были.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -141,7 +141,7 @@ pub struct ApplyLog {
 pub struct AppUpdater {
     /// Папка, где лежит запущенный `yutate.exe`.
     pub install_dir: PathBuf,
-    /// `%LOCALAPPDATA%\Yutate\update`.
+    /// `%TEMP%\Yutate\update`.
     pub work_dir: PathBuf,
 }
 
@@ -231,7 +231,14 @@ impl AppUpdater {
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         unzip(zip, &dest)?;
         let dir = find_dir_with(&dest, EXE).ok_or("в архиве нет yutate.exe")?;
-        for secret in ["oauth.json", "account.bin", "settings.json", "history.json"] {
+        for secret in [
+            "oauth.json",
+            "account.bin",
+            "cookies.bin",
+            "settings.json",
+            "history.json",
+            "data",
+        ] {
             if dir.join(secret).exists() {
                 return Err(format!(
                     "в архиве неожиданно есть {secret} — не устанавливаю"
