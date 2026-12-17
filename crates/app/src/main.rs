@@ -66,6 +66,8 @@ struct CliArgs {
     open_cookies_login: bool,
     open_subscriptions: bool,
     open_settings: bool,
+    /// `--comments-selftest[=<id>]`: страница комментариев с автопроверкой (4.3).
+    comments_selftest: Option<String>,
     log_file: Option<PathBuf>,
     exit_after_ms: Option<u32>,
 }
@@ -176,6 +178,7 @@ impl CliArgs {
                 "--open-cookies-login" => args.open_cookies_login = true,
                 "--open-subscriptions" => args.open_subscriptions = true,
                 "--open-settings" => args.open_settings = true,
+                "--comments-selftest" => args.comments_selftest = Some("dQw4w9WgXcQ".to_string()),
                 "--log-file" => {
                     if let Some(p) = it.next() {
                         args.log_file = Some(PathBuf::from(p.as_ref()));
@@ -213,6 +216,8 @@ impl CliArgs {
                         args.qjs = Some(p.to_string());
                     } else if let Some(n) = arg.strip_prefix("--video-selftest-cycles=") {
                         args.video_selftest_cycles = n.parse::<u32>().ok();
+                    } else if let Some(vid) = arg.strip_prefix("--comments-selftest=") {
+                        args.comments_selftest = Some(vid.trim().to_string());
                     } else if let Some(vid) = arg.strip_prefix("--extras-selftest=") {
                         let trimmed = vid.trim();
                         args.extras_selftest = Some(if trimmed.is_empty() {
@@ -651,7 +656,9 @@ fn main() {
         query_memory: query_memory_snapshot,
         open_settings: Some(|s| Box::new(pages::SettingsPage::new(s))),
     };
-    let initial_page: Box<dyn Page> = if cli.shell_selftest_demo || cli.bench_scroll {
+    let initial_page: Box<dyn Page> = if let Some(vid) = cli.comments_selftest.clone() {
+        Box::new(pages::CommentsPage::new(s, vid, String::new()).with_selftest())
+    } else if cli.shell_selftest_demo || cli.bench_scroll {
         Box::new(HomeStubPage::new(
             s,
             HomeStubOptions {

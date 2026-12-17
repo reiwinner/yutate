@@ -12,6 +12,7 @@
 //! подсказки через `yt_core::feed::Debouncer`, тексты ошибок через `ctx.strings().error_text(..)`.
 
 pub mod channel;
+pub mod comments;
 pub mod cookie_login;
 pub mod dearrow_ui;
 pub mod home;
@@ -28,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use yt_core::VideoCard;
 
 pub use channel::ChannelPage;
+pub use comments::CommentsPage;
 pub use cookie_login::CookieLoginPage;
 pub use home::HomePage;
 pub use login::LoginPage;

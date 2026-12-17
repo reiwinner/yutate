@@ -213,6 +213,7 @@ pub struct VideoPage {
     // Виджеты страницы (метаданные, канал, описание, «Далее», загрузка, ошибка).
     open_channel_btn: Button,
     desc_toggle_btn: Button,
+    comments_btn: Button,
     desc_close_btn: Button,
     error_action_btn: Button,
     replay_btn: Button,
@@ -386,6 +387,7 @@ impl VideoPage {
 
             open_channel_btn,
             desc_toggle_btn,
+            comments_btn: Button::new(s.comments_button, ButtonStyle::Standard),
             desc_close_btn,
             error_action_btn,
             replay_btn,
@@ -501,6 +503,7 @@ impl VideoPage {
         self.str_description_heading = s.video_description_heading.to_string();
         self.str_desc_more = s.video_description_more.to_string();
         self.str_desc_less = s.video_description_less.to_string();
+        self.comments_btn.set_label(s.comments_button);
         self.str_seek_sec_suffix = s.video_seek_seconds_suffix.to_string();
         self.str_live_badge = s.live_badge.to_string();
         self.str_resumed_notice = s.video_resumed_notice.to_string();
@@ -2667,14 +2670,21 @@ impl VideoPage {
             y += 4.0;
         }
 
-        let ch_btn_w = (left_w * 0.50).clamp(180.0, 340.0);
+        let ch_btn_w = (left_w * 0.40).clamp(160.0, 300.0);
         self.open_channel_btn
             .set_rect(Rect::new(left, y, ch_btn_w, 42.0));
 
+        let small_w = ((left_w - ch_btn_w - 24.0) * 0.5).clamp(120.0, 210.0);
         let desc_btn_x = self.open_channel_btn.rect.right() + 12.0;
-        let desc_btn_w = (left_w - ch_btn_w - 12.0).clamp(150.0, 230.0);
         self.desc_toggle_btn
-            .set_rect(Rect::new(desc_btn_x, y, desc_btn_w, 42.0));
+            .set_rect(Rect::new(desc_btn_x, y, small_w, 42.0));
+        // Комментарии (4.3): загружаются только по нажатию, на отдельной странице.
+        self.comments_btn.set_rect(Rect::new(
+            self.desc_toggle_btn.rect.right() + 12.0,
+            y,
+            small_w,
+            42.0,
+        ));
 
         let prev_top = y + 48.0;
         let prev_h = (self.size.height - prev_top - 8.0).max(0.0);
@@ -3114,6 +3124,7 @@ impl Page for VideoPage {
         }
 
         self.open_channel_btn.render(ctx);
+        self.comments_btn.render(ctx);
 
         let desc = self.description_text().to_string();
         if !desc.is_empty() {
@@ -3622,6 +3633,22 @@ impl Page for VideoPage {
         }
         if ch_clicked {
             self.open_channel(ctx);
+            return true;
+        }
+
+        // 6a. Комментарии (4.3).
+        let (cm_dirty, cm_clicked) = self.comments_btn.on_input(ev);
+        if cm_dirty {
+            ctx.request_redraw();
+        }
+        if cm_clicked {
+            let s = ctx.strings();
+            let title = self.original_title().to_string();
+            ctx.navigate(Box::new(crate::pages::CommentsPage::new(
+                s,
+                self.card.id.clone(),
+                title,
+            )));
             return true;
         }
 
