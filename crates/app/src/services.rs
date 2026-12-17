@@ -113,6 +113,12 @@ pub enum DataRequest {
     CookieMore(String),
     /// Раздел «О канале» (описание, страна, дата регистрации, ссылки).
     ChannelAbout(String),
+    /// Оценка видео в аккаунте: через cookies, иначе через Google (Data API).
+    AccountRate(String, Rating),
+    /// Подписка / отписка в аккаунте YouTube: через cookies, иначе через Google (Data API, 50 ед. квоты).
+    AccountSubscribe(String, bool),
+    /// Добавить / убрать видео в «Смотреть позже» (только cookies: Data API к `WL` доступа не даёт).
+    WatchLaterEdit(String, bool),
     /// Реплики дорожки субтитров (ссылка из `PlayableStreams::captions`).
     Captions(Box<yt_core::captions::CaptionTrack>),
 }
@@ -156,6 +162,8 @@ pub enum DataResult {
     Votes(Option<yt_core::extras::ryd::Votes>),
     Captions(Vec<yt_core::captions::Cue>),
     ChannelAbout(Box<yt_core::ChannelAbout>),
+    AccountSubscribed(bool),
+    WatchLaterEdited(bool),
 }
 
 /// Ошибка для интерфейса: текст берётся из `ctx.strings().error_text(l10n_key)`.
@@ -422,6 +430,63 @@ async fn run_async(
         DataRequest::Comments(id) => {
             let c = InnerTubeClient::new(http, locale_for(lang));
             Ok(DataResult::Comments(Box::new(c.comments(&id).await?)))
+        }
+        DataRequest::AccountRate(video_id, rating) => {
+            if let Some(jar) = account::cookie_jar() {
+                let c = InnerTubeClient::new(http, locale_for(lang)).with_cookies(jar);
+                c.set_like(&video_id, rating)
+                    .await
+                    .map_err(map_cookie_yt_err)?;
+            } else {
+                let session = require_signed_in()?;
+                let api = DataApi {
+                    http: &http,
+                    session: &session,
+                };
+                api.rate(&video_id, rating).await.map_err(handle_auth_err)?;
+            }
+            Ok(DataResult::Rated(rating))
+        }
+        DataRequest::AccountSubscribe(channel_id, subscribe) => {
+            if let Some(jar) = account::cookie_jar() {
+                let c = InnerTubeClient::new(http, locale_for(lang)).with_cookies(jar);
+                c.set_subscribed(&channel_id, subscribe)
+                    .await
+                    .map_err(map_cookie_yt_err)?;
+            } else {
+                let session = require_signed_in()?;
+                let api = DataApi {
+                    http: &http,
+                    session: &session,
+                };
+                if subscribe {
+                    if api
+                        .find_subscription(&channel_id)
+                        .await
+                        .map_err(handle_auth_err)?
+                        .is_none()
+                    {
+                        api.subscribe(&channel_id).await.map_err(handle_auth_err)?;
+                    }
+                } else if let Some(sub_id) = api
+                    .find_subscription(&channel_id)
+                    .await
+                    .map_err(handle_auth_err)?
+                {
+                    api.unsubscribe(&sub_id).await.map_err(handle_auth_err)?;
+                }
+                // Список подписок аккаунта изменился.
+                invalidate_subscriptions_cache();
+            }
+            Ok(DataResult::AccountSubscribed(subscribe))
+        }
+        DataRequest::WatchLaterEdit(video_id, add) => {
+            let jar = require_cookies()?;
+            let c = InnerTubeClient::new(http, locale_for(lang)).with_cookies(jar);
+            c.edit_playlist("WL", &video_id, add)
+                .await
+                .map_err(map_cookie_yt_err)?;
+            Ok(DataResult::WatchLaterEdited(add))
         }
         DataRequest::ChannelAbout(id) => {
             let c = InnerTubeClient::new(http, locale_for(lang));
@@ -1531,6 +1596,27 @@ fn offline_feed_or(err: DataError) -> Result<SubscriptionFeedData, DataError> {
         }
     }
     Err(err)
+}
+
+/// Как выполнять действия с аккаунтом (лайк, подписка, «Смотреть позже»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountMode {
+    /// Не вошли: подписки только локальные, оценки и «Смотреть позже» недоступны.
+    None,
+    /// Вход через cookies браузера: всё доступно.
+    Cookies,
+    /// Вход через Google (OAuth): оценки и подписки, без «Смотреть позже».
+    OAuth,
+}
+
+pub fn account_mode() -> AccountMode {
+    if account::cookie_jar().is_some() {
+        AccountMode::Cookies
+    } else if oauth_signed_in() {
+        AccountMode::OAuth
+    } else {
+        AccountMode::None
+    }
 }
 
 /// Вход через Google (OAuth) есть и действует.
