@@ -12,7 +12,8 @@
 //!   обновление клиента; с `--apply` — заменить файлы (без перезапуска);
 //! - `--import-cookies <cookies.txt>` — вход через cookies (под DPAPI);
 //! - `--cookies-test` — главная, «Смотреть позже» и история YouTube от имени аккаунта;
-//! - `--forget-cookies` — забыть cookies.
+//! - `--forget-cookies` — забыть cookies;
+//! - `--import-subscriptions <subscriptions.csv | .opml>` — подписки без входа (Google Takeout / OPML).
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -52,6 +53,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "cookies-test"
     } else if pos("--forget-cookies").is_some() {
         "forget-cookies"
+    } else if pos("--import-subscriptions").is_some() {
+        "import-subscriptions"
     } else {
         return None;
     };
@@ -91,6 +94,7 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         ),
         "logout" => run_logout(app_version),
         "import-cookies" => run_import_cookies(value("--import-cookies")),
+        "import-subscriptions" => run_import_subscriptions(value("--import-subscriptions")),
         "cookies-test" => run_cookies_test(app_version),
         "forget-cookies" => match crate::account::forget_cookies() {
             Ok(()) => {
@@ -1118,5 +1122,36 @@ fn probe_dearrow_thumb(
             }
         }
         Err(e) => println!("extras dearrow_thumb fetch_err=\"{e}\""),
+    }
+}
+fn run_import_subscriptions(path: Option<String>) -> i32 {
+    let Some(path) = path.filter(|p| !p.starts_with("--")) else {
+        println!("subs ok=false err=usage (yutate --import-subscriptions <subscriptions.csv | файл.opml>)");
+        return 2;
+    };
+    let text = match std::fs::read(&path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => {
+            println!("subs ok=false err=read: {e}");
+            return 1;
+        }
+    };
+    let found = yt_core::local_subs::parse_import(&text);
+    let mut subs = crate::services::local_subs();
+    let added = subs.import(found.clone(), yt_core::auth::now_unix());
+    match subs.save() {
+        Ok(()) => {
+            println!(
+                "subs ok=true found={} added={added} total={} file={}",
+                found.len(),
+                subs.len(),
+                subs.path().display()
+            );
+            i32::from(found.is_empty())
+        }
+        Err(e) => {
+            println!("subs ok=false err=save: {e}");
+            1
+        }
     }
 }

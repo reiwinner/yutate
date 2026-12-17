@@ -103,6 +103,8 @@ pub enum DataRequest {
     CookieFeed(&'static str),
     /// «Смотреть позже» через cookies.
     WatchLater,
+    /// Лента новых видео локальных подписок (без входа, через RSS).
+    LocalSubscriptionFeed,
     /// Следующая страница ленты аккаунта через cookies (токен из `Page::continuation`).
     CookieMore(String),
 }
@@ -399,6 +401,11 @@ async fn run_async(
             let session = require_signed_in()?;
             let channels = fetch_all_subscriptions(&http, &session).await?;
             Ok(DataResult::Subscriptions(channels))
+        }
+        DataRequest::LocalSubscriptionFeed => {
+            let channels = local_subs().cards();
+            let feed = rss_feed_for_channels(&http, channels, lang).await?;
+            Ok(DataResult::SubscriptionFeed(feed))
         }
         DataRequest::SubscriptionFeed => {
             let session = require_signed_in()?;
@@ -837,14 +844,24 @@ async fn fetch_subscription_feed(
     }
 
     let channels = fetch_all_subscriptions(http, session).await?;
+    let data = rss_feed_for_channels(http, channels, lang).await?;
+    account_cache().feed = Some(data.clone());
+    Ok(data)
+}
+
+/// Лента новых видео по списку каналов через RSS (по 4 параллельно, без квоты и без входа):
+/// подписки аккаунта (Data API) и локальные подписки (`yt_core::local_subs`).
+async fn rss_feed_for_channels(
+    http: &reqwest::Client,
+    channels: Vec<ChannelCard>,
+    lang: Lang,
+) -> Result<SubscriptionFeedData, DataError> {
     let channels_count = channels.len();
     if channels.is_empty() {
-        let empty = SubscriptionFeedData {
+        return Ok(SubscriptionFeedData {
             channels_count: 0,
             videos: Vec::new(),
-        };
-        account_cache().feed = Some(empty.clone());
-        return Ok(empty);
+        });
     }
 
     let queue = Arc::new(Mutex::new(
@@ -945,12 +962,10 @@ async fn fetch_subscription_feed(
         videos.len()
     ));
 
-    let data = SubscriptionFeedData {
+    Ok(SubscriptionFeedData {
         channels_count,
         videos,
-    };
-    account_cache().feed = Some(data.clone());
-    Ok(data)
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1370,6 +1385,35 @@ pub fn maybe_check_app_update(ctx: &PageContext<'_>, force: bool) {
         let _ = sender.send(AppMessage::custom(reply));
     });
 }
+
+static LOCAL_SUBS: OnceLock<Mutex<yt_core::local_subs::LocalSubs>> = OnceLock::new();
+
+/// Подписки без входа (`%LOCALAPPDATA%\\Yutate\\subscriptions.json`), читаются при первом обращении.
+pub fn local_subs() -> MutexGuard<'static, yt_core::local_subs::LocalSubs> {
+    LOCAL_SUBS
+        .get_or_init(|| {
+            Mutex::new(yt_core::local_subs::LocalSubs::load(
+                crate::cli_tools::local_data_dir().join("subscriptions.json"),
+            ))
+        })
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Сохранить локальные подписки в фоне (после «Подписаться» / «Отписаться» / импорта).
+pub fn save_local_subs_async(ctx: &PageContext<'_>) {
+    ctx.spawn_blocking(|| {
+        let res = local_subs().save().map_err(|e| e.to_string());
+        if let Err(e) = &res {
+            platform::logging::warn(&format!("local subscriptions save failed: {e}"));
+        }
+        AppMessage::custom(LocalSubsSaved(res))
+    });
+}
+
+/// Сообщение «локальные подписки записаны» (страницы могут игнорировать).
+#[derive(Debug)]
+pub struct LocalSubsSaved(pub Result<(), String>);
 
 #[cfg(test)]
 mod tests {

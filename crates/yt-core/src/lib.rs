@@ -10,6 +10,7 @@ pub mod feed;
 pub mod history;
 pub mod innertube;
 pub mod json_util;
+pub mod local_subs;
 pub mod models;
 pub mod net;
 pub mod probe;
