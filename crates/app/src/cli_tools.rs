@@ -15,6 +15,8 @@
 //! - `--forget-cookies` — забыть cookies;
 //! - `--import-subscriptions <subscriptions.csv | .opml>` — подписки без входа (Google Takeout / OPML);
 //! - `--about-test [id канала]` — раздел «О канале»;
+//! - `--account-actions-test` — действия аккаунта туда и обратно: лайк → снять, «Смотреть позже» →
+//!   убрать, подписка → отписка (cookies, иначе вход через Google; аккаунт остаётся как был);
 //! - `--captions-test [id видео]` — субтитры и главы: дорожки, загрузка оригинала и русской, первые реплики;
 //! - `--comments-test [id видео]` — комментарии: первая страница, сортировка «новые», ответы, подгрузка.
 //!
@@ -64,6 +66,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "captions-test"
     } else if pos("--about-test").is_some() {
         "about-test"
+    } else if pos("--account-actions-test").is_some() {
+        "account-actions-test"
     } else {
         return None;
     };
@@ -104,6 +108,7 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "logout" => run_logout(app_version),
         "import-cookies" => run_import_cookies(value("--import-cookies")),
         "import-subscriptions" => run_import_subscriptions(value("--import-subscriptions")),
+        "account-actions-test" => run_account_actions_test(app_version),
         "about-test" => run_about_test(
             value("--about-test").filter(|v| !v.starts_with("--")),
             app_version,
@@ -1173,6 +1178,90 @@ fn run_import_subscriptions(path: Option<String>) -> i32 {
         }
     }
 }
+fn run_account_actions_test(app_version: &str) -> i32 {
+    use yt_core::dataapi::{DataApi, Rating};
+    const VIDEO: &str = "dQw4w9WgXcQ";
+    const CHANNEL: &str = "UCuAXFkgsw1L7xaCfnd5JJOw";
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("account_actions ok=false err={e}");
+            return 1;
+        }
+    };
+    let rt = runtime();
+    let mut failed = 0;
+    let mut step = |name: &str, res: Result<(), String>| match res {
+        Ok(()) => println!("account_step {name} ok=true"),
+        Err(e) => {
+            failed += 1;
+            println!("account_step {name} ok=false err={e}");
+        }
+    };
+    if let Some(jar) = crate::account::cookie_jar() {
+        println!("account_actions mode=cookies video={VIDEO} channel={CHANNEL}");
+        let c = InnerTubeClient::new(http, Locale::default()).with_cookies(jar);
+        let s = |r: yt_core::YtResult<()>| r.map_err(|e| e.to_string());
+        step("like", s(rt.block_on(c.set_like(VIDEO, Rating::Like))));
+        step(
+            "like_remove",
+            s(rt.block_on(c.set_like(VIDEO, Rating::None))),
+        );
+        step(
+            "watch_later_add",
+            s(rt.block_on(c.edit_playlist("WL", VIDEO, true))),
+        );
+        step(
+            "watch_later_remove",
+            s(rt.block_on(c.edit_playlist("WL", VIDEO, false))),
+        );
+        step("subscribe", s(rt.block_on(c.set_subscribed(CHANNEL, true))));
+        step(
+            "unsubscribe",
+            s(rt.block_on(c.set_subscribed(CHANNEL, false))),
+        );
+    } else if let Some(session) = crate::account::session().filter(|s| s.is_signed_in()) {
+        println!("account_actions mode=google video={VIDEO} channel={CHANNEL}");
+        let api = DataApi {
+            http: &http,
+            session: &session,
+        };
+        let s = |r: Result<(), yt_core::auth::AuthError>| r.map_err(|e| e.to_string());
+        let before = rt.block_on(api.rating(VIDEO));
+        println!("account_rating_before {before:?}");
+        step("like", s(rt.block_on(api.rate(VIDEO, Rating::Like))));
+        step(
+            "like_restore",
+            s(rt.block_on(api.rate(VIDEO, before.unwrap_or(Rating::None)))),
+        );
+        match rt.block_on(api.find_subscription(CHANNEL)) {
+            Ok(Some(_)) => println!("account_step subscribe skipped=already_subscribed"),
+            Ok(None) => {
+                let sub = rt.block_on(api.subscribe(CHANNEL));
+                match sub {
+                    Ok(id) => {
+                        step("subscribe", Ok(()));
+                        step("unsubscribe", s(rt.block_on(api.unsubscribe(&id))));
+                    }
+                    Err(e) => step("subscribe", Err(e.to_string())),
+                }
+            }
+            Err(e) => step("find_subscription", Err(e.to_string())),
+        }
+    } else {
+        println!(
+            "account_actions ok=false err=not_signed_in (yutate --import-cookies <файл> или вход через Google)"
+        );
+        return 1;
+    }
+    println!("account_actions ok={}", failed == 0);
+    if failed == 0 {
+        0
+    } else {
+        1
+    }
+}
+
 fn run_about_test(channel_id: Option<String>, app_version: &str) -> i32 {
     let id = channel_id.unwrap_or_else(|| "UCHnyfMqiRRG1u-2MsSQLbXA".to_string());
     let http = match yt_core::net::build_http_client(app_version) {
