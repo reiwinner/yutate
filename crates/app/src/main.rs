@@ -72,6 +72,8 @@ struct CliArgs {
     open_video: Option<String>,
     /// `--open-channel-about=<id>`: сразу вкладка «О канале» (проверка).
     open_channel_about: Option<String>,
+    /// `--audio-only`: с `--open-video` — сразу «только звук».
+    audio_only: bool,
     /// `--captions=<язык>`: включить субтитры на этот запуск (проверка; в настройки не пишется).
     captions_lang: Option<String>,
     /// `--comments-selftest[=<id>]`: страница комментариев с автопроверкой (4.3).
@@ -187,6 +189,7 @@ impl CliArgs {
                 "--open-subscriptions" => args.open_subscriptions = true,
                 "--open-settings" => args.open_settings = true,
                 "--subs-selftest" => args.subs_selftest = true,
+                "--audio-only" => args.audio_only = true,
                 "--comments-selftest" => args.comments_selftest = Some("dQw4w9WgXcQ".to_string()),
                 "--log-file" => {
                     if let Some(p) = it.next() {
@@ -680,7 +683,12 @@ fn main() {
             id: vid,
             ..Default::default()
         };
-        Box::new(pages::VideoPage::new(s, card, None))
+        let page = pages::VideoPage::new(s, card, None);
+        Box::new(if cli.audio_only {
+            page.with_audio_only()
+        } else {
+            page
+        })
     } else if let Some(vid) = cli.comments_selftest.clone() {
         Box::new(pages::CommentsPage::new(s, vid, String::new()).with_selftest())
     } else if cli.shell_selftest_demo || cli.bench_scroll {

@@ -306,6 +306,8 @@ pub struct Player {
     video_size: (u32, u32),
 
     opened_at: Instant,
+    /// Играет вариант «только звук».
+    audio_only: bool,
     first_frame_reported: bool,
     last_position: f64,
     last_duration: f64,
@@ -358,6 +360,7 @@ impl Player {
             video_size: (1280, 720),
             opened_at: Instant::now(),
             first_frame_reported: false,
+            audio_only: false,
             last_position: 0.0,
             last_duration: 0.0,
             last_buffer: BufferStatus::default(),
@@ -423,12 +426,25 @@ impl Player {
         self.open_resolved(QualityChoice::Option(target), resume_pos, keep_paused)
     }
 
-    /// Доступные варианты качества для открытого видео.
+    /// Доступные варианты качества для открытого видео (последним — «только звук», если есть AAC).
     pub fn available_qualities(&self) -> Vec<QualityOption> {
         self.streams
             .as_ref()
-            .map(|s| s.quality_options(&self.caps))
+            .map(|s| {
+                let mut v = s.quality_options(&self.caps);
+                if !s.is_live {
+                    if let Some(a) = s.audio_only_option() {
+                        v.push(a);
+                    }
+                }
+                v
+            })
             .unwrap_or_default()
+    }
+
+    /// Сейчас играет только звук (видеоповерхности нет).
+    pub fn is_audio_only(&self) -> bool {
+        self.audio_only
     }
 
     pub fn current_quality(&self) -> Option<&QualityOption> {
@@ -781,6 +797,7 @@ impl Player {
         };
         self.transition_state(PlayerState::Loading);
 
+        self.audio_only = quality.is_audio_only();
         if quality.progressive {
             let muxed = streams
                 .format(&quality.video_itag)
@@ -1306,6 +1323,13 @@ impl Player {
             }
             MediaEvent::Playing => {
                 self.playback_started = true;
+                // У звука нет кадров: «первый кадр» — начало воспроизведения.
+                if self.audio_only && !self.first_frame_reported {
+                    self.first_frame_reported = true;
+                    let elapsed_ms = self.opened_at.elapsed().as_millis() as u64;
+                    self.pending_events
+                        .push(PlayerEvent::FirstFrameReady { elapsed_ms });
+                }
                 self.transition_state(PlayerState::Playing);
                 if !self.surface_ready {
                     *need_swapchain = true;
@@ -1375,6 +1399,9 @@ impl Player {
     }
 
     fn check_swapchain_ready(&mut self) {
+        if self.audio_only {
+            return;
+        }
         let (w, h) = self.video_size;
         let native = match &self.backend {
             ActiveBackend::Mse(s) => {

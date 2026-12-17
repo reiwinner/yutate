@@ -146,7 +146,15 @@ pub struct QualityOption {
 impl QualityOption {
     /// «720p · H.264», «720p60 · H.264», «360p · H.264» + суффикс для готового файла.
     /// Суффикс передаёт интерфейс из таблицы локализации (например « · запасной»).
+    /// Вариант «только звук»: аудиодорожка `m4a` как готовый файл, без видео.
+    pub fn is_audio_only(&self) -> bool {
+        self.progressive && self.height == 0
+    }
+
     pub fn label(&self, progressive_suffix: &str) -> String {
+        if self.is_audio_only() {
+            return format!("♪ {}", self.codec.display());
+        }
         let fps = if self.fps > 30 {
             self.fps.to_string()
         } else {
@@ -304,6 +312,32 @@ fn url_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
 }
 
 impl PlayableStreams {
+    /// «Только звук»: лучшая AAC-дорожка (m4a играет Media Foundation на 8.1 как обычный файл).
+    pub fn audio_only_option(&self) -> Option<QualityOption> {
+        let a = self
+            .audio
+            .iter()
+            .filter(|a| a.codec == Codec::Aac && a.ext != "webm")
+            .max_by(|x, y| {
+                let key = |f: &StreamFormat| {
+                    (
+                        !f.drc,
+                        f.audio_channels.unwrap_or(2) <= 2,
+                        (f.tbr * 10.0) as i64,
+                    )
+                };
+                key(x).cmp(&key(y))
+            })?;
+        Some(QualityOption {
+            height: 0,
+            fps: 0,
+            codec: a.codec,
+            video_itag: a.itag.clone(),
+            audio_itag: None,
+            progressive: true,
+        })
+    }
+
     /// Лучшая аудиодорожка: AAC 128k без DRC; Opus — только если умеем.
     pub fn best_audio(&self, caps: &CodecCaps) -> Option<&StreamFormat> {
         self.audio
@@ -415,6 +449,18 @@ mod tests {
         let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let s = std::fs::read_to_string(&path).expect("fixture");
         parse_ytdlp_json(&s).expect("parse")
+    }
+
+    #[test]
+    fn audio_only_option_is_aac_progressive() {
+        for name in ["ytdlp-bbb-dash.json", "ytdlp-rick-default.json"] {
+            let p = fixture(name);
+            let a = p.audio_only_option().expect("aac audio");
+            assert!(a.is_audio_only());
+            assert_eq!(a.codec, Codec::Aac);
+            assert!(p.format(&a.video_itag).is_some());
+            assert!(a.label("").starts_with('♪'));
+        }
     }
 
     #[test]
