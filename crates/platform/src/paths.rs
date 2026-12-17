@@ -194,9 +194,28 @@ mod tests {
 
     #[test]
     fn resolves_standard_dirs() {
-        assert!(app_data_dir().ends_with("Yutate"));
-        assert!(logs_dir().ends_with("logs"));
-        assert!(image_cache_dir().ends_with("images"));
+        // Переносной режим (D-026): данные рядом с exe, кэши — во временной папке.
+        let data = data_dir();
+        assert!(data.ends_with("data"));
+        if data_dir_is_portable() {
+            assert_eq!(data.parent(), exe_dir().as_deref());
+        } else {
+            assert!(data.starts_with(std::env::temp_dir()));
+        }
+        assert!(logs_dir().starts_with(&data));
+        assert!(image_cache_dir().starts_with(std::env::temp_dir()));
+        assert!(tmp_dir().starts_with(std::env::temp_dir()));
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        if let Some(local) = local {
+            for p in [data_dir(), logs_dir(), image_cache_dir(), tmp_dir()] {
+                // %TEMP% обычно лежит внутри %LOCALAPPDATA%\Temp — это разрешено; остальное — нет.
+                assert!(
+                    !p.starts_with(&local) || p.starts_with(std::env::temp_dir()),
+                    "{} в профиле",
+                    p.display()
+                );
+            }
+        }
         assert!(!desktop_dir().as_os_str().is_empty());
         let (compact, readable) = local_timestamp_parts();
         assert_eq!(compact.len(), 15);
