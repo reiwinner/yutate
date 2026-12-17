@@ -4,8 +4,14 @@ use std::path::Path;
 fn main() {
     let version_path = Path::new("../../VERSION");
     println!("cargo:rerun-if-changed={}", version_path.display());
+    println!("cargo:rerun-if-env-changed=YUTATE_VERSION_OVERRIDE");
 
-    let raw = fs::read_to_string(version_path).expect("failed to read workspace VERSION file");
+    let raw = std::env::var("YUTATE_VERSION_OVERRIDE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| {
+            fs::read_to_string(version_path).expect("failed to read workspace VERSION file")
+        });
     let version = raw.trim();
     let parts: Vec<u16> = version
         .split('.')

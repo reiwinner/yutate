@@ -102,6 +102,12 @@ pub struct Strings {
     pub error_auth_code_expired: &'static str,
     pub error_auth_relogin: &'static str,
     pub error_quota_exceeded: &'static str,
+    pub error_cookies_format: &'static str,
+    pub error_cookies_no_youtube: &'static str,
+    pub error_cookies_not_signed_in: &'static str,
+    pub error_cookies_expired: &'static str,
+    pub error_cookies_relogin: &'static str,
+    pub error_cookies_read: &'static str,
 
     // Страницы приложения (Фаза 1, 1.B3)
     pub home_recent_heading: &'static str,
@@ -215,6 +221,80 @@ pub struct Strings {
     pub ryd_source_note: &'static str,
     pub dearrow_original_prefix: &'static str,
     pub dearrow_badge: &'static str,
+
+    // Самообновление клиента (Фаза 4, 4.1)
+    pub update_available_prefix: &'static str,
+    pub update_whats_new_button: &'static str,
+    pub update_restart_button: &'static str,
+    pub update_applying_label: &'static str,
+    pub update_updated_to_prefix: &'static str,
+    pub update_whats_new_title_prefix: &'static str,
+    pub update_notes_empty: &'static str,
+    pub update_close_button: &'static str,
+    pub update_apply_failed: &'static str,
+    pub settings_section_updates: &'static str,
+    pub settings_auto_update_title: &'static str,
+    pub settings_auto_update_desc: &'static str,
+    pub settings_prerelease_title: &'static str,
+    pub settings_prerelease_desc: &'static str,
+    pub settings_check_now_button: &'static str,
+    pub settings_update_checking: &'static str,
+    pub settings_update_up_to_date: &'static str,
+    pub settings_update_ready_prefix: &'static str,
+    pub settings_update_readonly: &'static str,
+    pub settings_update_failed: &'static str,
+
+    // Вход через cookies и ленты аккаунта (Фаза 3, 3.1)
+    pub cookies_sign_in_button: &'static str,
+    pub cookies_forget_action: &'static str,
+    pub cookies_forget_title: &'static str,
+    pub cookies_forget_message: &'static str,
+    pub cookies_forget_confirm: &'static str,
+    pub cookies_forgotten_toast: &'static str,
+    pub home_tab_recommended: &'static str,
+    pub home_tab_yt_history: &'static str,
+    pub home_tab_watch_later: &'static str,
+    pub home_tab_local_history: &'static str,
+    pub cookies_feed_empty_title: &'static str,
+    pub cookies_feed_empty_message: &'static str,
+    pub cookies_relogin_title: &'static str,
+    pub cookies_relogin_button: &'static str,
+    pub cookies_expiring_prefix: &'static str,
+    pub cookies_expiring_days_suffix: &'static str,
+    pub cookies_expiring_today: &'static str,
+    pub cookies_update_login_button: &'static str,
+    pub cookies_wizard_title: &'static str,
+    pub cookies_step_prefix: &'static str,
+    pub cookies_step_of: &'static str,
+    pub cookies_prev_step: &'static str,
+    pub cookies_next_step: &'static str,
+    pub cookies_choose_file_button: &'static str,
+    pub cookies_dialog_title: &'static str,
+    pub cookies_dialog_filter_txt: &'static str,
+    pub cookies_dialog_filter_all: &'static str,
+    pub cookies_step1_title: &'static str,
+    pub cookies_step1_body: &'static str,
+    pub cookies_step2_title: &'static str,
+    pub cookies_step2_body: &'static str,
+    pub cookies_step3_title: &'static str,
+    pub cookies_step3_body: &'static str,
+    pub cookies_step4_title: &'static str,
+    pub cookies_step4_body: &'static str,
+    pub cookies_step5_title: &'static str,
+    pub cookies_step5_body: &'static str,
+    pub cookies_diagram_private: &'static str,
+    pub cookies_diagram_addon: &'static str,
+    pub cookies_diagram_allow_private: &'static str,
+    pub cookies_diagram_signed_in: &'static str,
+    pub cookies_diagram_export: &'static str,
+    pub cookies_diagram_encrypted: &'static str,
+    pub cookies_imported_title: &'static str,
+    pub cookies_imported_delete_prompt: &'static str,
+    pub cookies_delete_file_button: &'static str,
+    pub cookies_file_deleted_notice: &'static str,
+    pub cookies_file_delete_failed: &'static str,
+    pub cookies_done_button: &'static str,
+    pub cookies_active_notice: &'static str,
 }
 
 pub const RU: Strings = Strings {
@@ -309,6 +389,18 @@ pub const RU: Strings = Strings {
     error_auth_code_expired: "Код для входа устарел. Нажмите «Войти» ещё раз.",
     error_auth_relogin: "Нужно войти в аккаунт Google заново.",
     error_quota_exceeded: "YouTube на сегодня исчерпал лимит запросов для этого приложения. Завтра всё заработает снова.",
+    error_cookies_format:
+        "Этот файл не похож на cookies.txt формата Netscape. Экспортируйте cookies через расширение для Firefox.",
+    error_cookies_no_youtube:
+        "В этом файле нет данных youtube.com. Откройте youtube.com в браузере и выполните экспорт снова.",
+    error_cookies_not_signed_in:
+        "В файле нет входа в аккаунт YouTube. Сначала войдите в аккаунт на youtube.com, затем экспортируйте cookies.txt.",
+    error_cookies_expired:
+        "Срок действия cookies в этом файле уже истёк. Экспортируйте свежий cookies.txt из браузера.",
+    error_cookies_relogin:
+        "YouTube завершил сеанс браузера. Войдите заново, выбрав свежий файл cookies.txt.",
+    error_cookies_read:
+        "Не удалось прочитать выбранный файл. Проверьте, что это текстовый файл cookies.txt.",
 
     home_recent_heading: "Недавно просмотренные",
     home_empty_title: "Найдите что-нибудь",
@@ -425,6 +517,91 @@ pub const RU: Strings = Strings {
     ryd_source_note: "по данным Return YouTube Dislike",
     dearrow_original_prefix: "Исходное название:",
     dearrow_badge: "DeArrow",
+
+    update_available_prefix: "Доступна новая версия",
+    update_whats_new_button: "Что нового",
+    update_restart_button: "Перезапустить",
+    update_applying_label: "Обновление…",
+    update_updated_to_prefix: "Обновлено до",
+    update_whats_new_title_prefix: "Что нового в версии",
+    update_notes_empty: "Исправления ошибок и улучшения стабильности.",
+    update_close_button: "Закрыть",
+    update_apply_failed: "Не удалось установить обновление. Попробуйте перезапустить позже.",
+    settings_section_updates: "Обновления",
+    settings_auto_update_title: "Проверять обновления автоматически",
+    settings_auto_update_desc:
+        "Раз в сутки проверять новые выпуски Yutate и загружать их в фоне.",
+    settings_prerelease_title: "Получать предварительные версии",
+    settings_prerelease_desc:
+        "Включать тестовые сборки с новыми функциями до официального выпуска.",
+    settings_check_now_button: "Проверить сейчас",
+    settings_update_checking: "Проверяю обновления…",
+    settings_update_up_to_date: "Установлена последняя версия",
+    settings_update_ready_prefix: "Готова версия",
+    settings_update_readonly:
+        "Папка программы открыта только для чтения — автообновление недоступно.",
+    settings_update_failed:
+        "Не удалось проверить обновления. Проверьте сеть и попробуйте позже.",
+
+    cookies_sign_in_button: "Войти через браузер",
+    cookies_forget_action: "Забыть вход через браузер",
+    cookies_forget_title: "Забыть вход через браузер?",
+    cookies_forget_message:
+        "Вкладки «Рекомендации», «История YouTube» и «Смотреть позже» скроются, а локальная история останется на устройстве.",
+    cookies_forget_confirm: "Забыть",
+    cookies_forgotten_toast: "Вход через браузер забыт",
+    home_tab_recommended: "Рекомендации",
+    home_tab_yt_history: "История YouTube",
+    home_tab_watch_later: "Смотреть позже",
+    home_tab_local_history: "На устройстве",
+    cookies_feed_empty_title: "Здесь пока пусто",
+    cookies_feed_empty_message:
+        "YouTube не вернул видео для этого раздела. Попробуйте обновить ленту.",
+    cookies_relogin_title: "Войдите заново",
+    cookies_relogin_button: "Войти заново",
+    cookies_expiring_prefix: "Обновите вход — истекает через",
+    cookies_expiring_days_suffix: "дн.",
+    cookies_expiring_today: "Обновите вход — срок cookies истекает сегодня",
+    cookies_update_login_button: "Обновить вход",
+    cookies_wizard_title: "Вход через браузер",
+    cookies_step_prefix: "Шаг",
+    cookies_step_of: "из",
+    cookies_prev_step: "Назад",
+    cookies_next_step: "Далее",
+    cookies_choose_file_button: "Выбрать файл",
+    cookies_dialog_title: "Выберите файл cookies.txt",
+    cookies_dialog_filter_txt: "Файлы cookies (*.txt)",
+    cookies_dialog_filter_all: "Все файлы (*.*)",
+    cookies_step1_title: "Откройте Firefox",
+    cookies_step1_body:
+        "Запустите Firefox и откройте новое приватное окно (Ctrl+Shift+P). В приватном окне сеанс не пересекается с обычным браузером, поэтому вход работает дольше.",
+    cookies_step2_title: "Установите расширение «cookies.txt»",
+    cookies_step2_body:
+        "Установите в Firefox расширение «Get cookies.txt LOCALLY» (или «cookies.txt»). В настройках дополнения разрешите ему работу в приватных окнах.",
+    cookies_step3_title: "Откройте youtube.com под своим аккаунтом",
+    cookies_step3_body:
+        "Перейдите на youtube.com и войдите в свой аккаунт Google. Убедитесь, что в правом верхнем углу сайта виден ваш значок профиля.",
+    cookies_step4_title: "Экспортируйте файл cookies.txt",
+    cookies_step4_body:
+        "На странице youtube.com нажмите значок расширения и выберите «Export» (формат Netscape). Сохраните cookies.txt в «Загрузки» и закройте приватное окно.",
+    cookies_step5_title: "Выберите файл cookies.txt",
+    cookies_step5_body:
+        "Нажмите кнопку «Выбрать файл» ниже и укажите сохранённый cookies.txt. Программа возьмёт только cookies youtube.com и зашифрует их средствами Windows.",
+    cookies_diagram_private: "Приватное окно",
+    cookies_diagram_addon: "cookies.txt",
+    cookies_diagram_allow_private: "Приватные окна: Вкл.",
+    cookies_diagram_signed_in: "Вход выполнен",
+    cookies_diagram_export: "Export",
+    cookies_diagram_encrypted: "Зашифровано",
+    cookies_imported_title: "Вход через браузер выполнен",
+    cookies_imported_delete_prompt:
+        "В исходном файле cookies.txt данные вашего сеанса хранятся открытым текстом. Программа уже сохранила вход в зашифрованном виде — удалите исходный файл.",
+    cookies_delete_file_button: "Удалить файл",
+    cookies_file_deleted_notice: "Исходный файл удалён.",
+    cookies_file_delete_failed: "Не удалось удалить файл. Пожалуйста, удалите его вручную.",
+    cookies_done_button: "На главную",
+    cookies_active_notice:
+        "Вход через браузер уже активен. Вы можете выбрать новый cookies.txt для обновления входа или забыть текущий вход.",
 };
 
 pub const EN: Strings = Strings {
@@ -519,6 +696,18 @@ pub const EN: Strings = Strings {
     error_auth_code_expired: "The sign-in code has expired. Press “Sign in” again.",
     error_auth_relogin: "Please sign in to your Google account again.",
     error_quota_exceeded: "YouTube's daily request limit for this app is used up. It will work again tomorrow.",
+    error_cookies_format:
+        "This file is not a Netscape cookies.txt file. Export cookies using the Firefox extension.",
+    error_cookies_no_youtube:
+        "This file does not contain youtube.com cookies. Open youtube.com in your browser and export again.",
+    error_cookies_not_signed_in:
+        "This file has no YouTube sign-in session. Sign in on youtube.com first, then export cookies.txt.",
+    error_cookies_expired:
+        "The login cookies in this file have expired. Export a fresh cookies.txt from your browser.",
+    error_cookies_relogin:
+        "YouTube ended this browser session. Sign in again by choosing a fresh cookies.txt file.",
+    error_cookies_read:
+        "Could not read the selected file. Make sure it is a text cookies.txt file.",
 
     home_recent_heading: "Recently watched",
     home_empty_title: "Find something to watch",
@@ -635,6 +824,91 @@ pub const EN: Strings = Strings {
     ryd_source_note: "via Return YouTube Dislike",
     dearrow_original_prefix: "Original title:",
     dearrow_badge: "DeArrow",
+
+    update_available_prefix: "New version available",
+    update_whats_new_button: "What’s new",
+    update_restart_button: "Restart",
+    update_applying_label: "Updating…",
+    update_updated_to_prefix: "Updated to",
+    update_whats_new_title_prefix: "What’s new in",
+    update_notes_empty: "Bug fixes and stability improvements.",
+    update_close_button: "Close",
+    update_apply_failed: "Could not install the update. Please try restarting later.",
+    settings_section_updates: "Updates",
+    settings_auto_update_title: "Check for updates automatically",
+    settings_auto_update_desc:
+        "Check for new Yutate releases once a day and download them in the background.",
+    settings_prerelease_title: "Receive pre-release versions",
+    settings_prerelease_desc:
+        "Include preview builds with new features before official release.",
+    settings_check_now_button: "Check now",
+    settings_update_checking: "Checking for updates…",
+    settings_update_up_to_date: "You’re up to date",
+    settings_update_ready_prefix: "Ready to install",
+    settings_update_readonly:
+        "The program folder is read-only — automatic updates are unavailable.",
+    settings_update_failed:
+        "Could not check for updates. Check your connection and try again later.",
+
+    cookies_sign_in_button: "Sign in via browser",
+    cookies_forget_action: "Forget browser sign-in",
+    cookies_forget_title: "Forget browser sign-in?",
+    cookies_forget_message:
+        "Recommended, YouTube History, and Watch Later tabs will be hidden, while local history stays on this device.",
+    cookies_forget_confirm: "Forget",
+    cookies_forgotten_toast: "Browser sign-in forgotten",
+    home_tab_recommended: "Recommended",
+    home_tab_yt_history: "YouTube History",
+    home_tab_watch_later: "Watch Later",
+    home_tab_local_history: "On this device",
+    cookies_feed_empty_title: "Nothing here yet",
+    cookies_feed_empty_message:
+        "YouTube did not return any videos for this section. Try refreshing.",
+    cookies_relogin_title: "Sign in again",
+    cookies_relogin_button: "Sign in again",
+    cookies_expiring_prefix: "Refresh sign-in — expires in",
+    cookies_expiring_days_suffix: "d",
+    cookies_expiring_today: "Refresh sign-in — cookies expire today",
+    cookies_update_login_button: "Refresh sign-in",
+    cookies_wizard_title: "Sign in via browser",
+    cookies_step_prefix: "Step",
+    cookies_step_of: "of",
+    cookies_prev_step: "Back",
+    cookies_next_step: "Next",
+    cookies_choose_file_button: "Choose file",
+    cookies_dialog_title: "Choose cookies.txt file",
+    cookies_dialog_filter_txt: "Cookie files (*.txt)",
+    cookies_dialog_filter_all: "All files (*.*)",
+    cookies_step1_title: "Open Firefox",
+    cookies_step1_body:
+        "Launch Firefox and open a new Private Window (Ctrl+Shift+P). A private window keeps the session separate so sign-in lasts longer.",
+    cookies_step2_title: "Install a “cookies.txt” extension",
+    cookies_step2_body:
+        "Install the “Get cookies.txt LOCALLY” (or “cookies.txt”) add-on in Firefox. In add-on settings, allow it to run in Private Windows.",
+    cookies_step3_title: "Open youtube.com signed into your account",
+    cookies_step3_body:
+        "Go to youtube.com and sign in to your Google account. Make sure your profile icon is visible in the top-right corner.",
+    cookies_step4_title: "Export the cookies.txt file",
+    cookies_step4_body:
+        "On youtube.com, click the extension icon and choose “Export” (Netscape format). Save cookies.txt to Downloads and close the private window.",
+    cookies_step5_title: "Choose the cookies.txt file",
+    cookies_step5_body:
+        "Click “Choose file” below and pick the saved cookies.txt. Only youtube.com cookies are kept and encrypted with Windows DPAPI.",
+    cookies_diagram_private: "Private Window",
+    cookies_diagram_addon: "cookies.txt",
+    cookies_diagram_allow_private: "Private Windows: On",
+    cookies_diagram_signed_in: "Signed in",
+    cookies_diagram_export: "Export",
+    cookies_diagram_encrypted: "Encrypted",
+    cookies_imported_title: "Browser sign-in complete",
+    cookies_imported_delete_prompt:
+        "The original cookies.txt file stores your session in plain text. Your sign-in is already encrypted in Yutate — you can safely delete the original file.",
+    cookies_delete_file_button: "Delete file",
+    cookies_file_deleted_notice: "Original file deleted.",
+    cookies_file_delete_failed: "Could not delete the file. Please delete it manually.",
+    cookies_done_button: "Go to Home",
+    cookies_active_notice:
+        "Browser sign-in is already active. You can choose a new cookies.txt to refresh it or forget the current sign-in.",
 };
 
 pub const UK: Strings = Strings {
@@ -729,6 +1003,18 @@ pub const UK: Strings = Strings {
     error_auth_code_expired: "Код для входу застарів. Натисніть «Увійти» ще раз.",
     error_auth_relogin: "Потрібно увійти в акаунт Google знову.",
     error_quota_exceeded: "YouTube на сьогодні вичерпав ліміт запитів для цього застосунку. Завтра все запрацює знову.",
+    error_cookies_format:
+        "Цей файл не схожий на cookies.txt формату Netscape. Експортуйте cookies через розширення для Firefox.",
+    error_cookies_no_youtube:
+        "У цьому файлі немає даних youtube.com. Відкрийте youtube.com у браузері та виконайте експорт ще раз.",
+    error_cookies_not_signed_in:
+        "У файлі немає входу в акаунт YouTube. Спочатку увійдіть в акаунт на youtube.com, а потім експортуйте cookies.txt.",
+    error_cookies_expired:
+        "Термін дії cookies у цьому файлі вже закінчився. Експортуйте свіжий cookies.txt із браузера.",
+    error_cookies_relogin:
+        "YouTube завершив сеанс браузера. Увійдіть знову, обравши свіжий файл cookies.txt.",
+    error_cookies_read:
+        "Не вдалося прочитати обраний файл. Перевірте, що це текстовий файл cookies.txt.",
 
     home_recent_heading: "Нещодавно переглянуті",
     home_empty_title: "Знайдіть щось цікаве",
@@ -845,6 +1131,91 @@ pub const UK: Strings = Strings {
     ryd_source_note: "за даними Return YouTube Dislike",
     dearrow_original_prefix: "Оригінальна назва:",
     dearrow_badge: "DeArrow",
+
+    update_available_prefix: "Доступна нова версія",
+    update_whats_new_button: "Що нового",
+    update_restart_button: "Перезапустити",
+    update_applying_label: "Оновлення…",
+    update_updated_to_prefix: "Оновлено до",
+    update_whats_new_title_prefix: "Що нового у версії",
+    update_notes_empty: "Виправлення помилок і покращення стабільності.",
+    update_close_button: "Закрити",
+    update_apply_failed: "Не вдалося встановити оновлення. Спробуйте перезапустити пізніше.",
+    settings_section_updates: "Оновлення",
+    settings_auto_update_title: "Перевіряти оновлення автоматично",
+    settings_auto_update_desc:
+        "Раз на добу перевіряти нові випуски Yutate та завантажувати їх у фоні.",
+    settings_prerelease_title: "Отримувати попередні версії",
+    settings_prerelease_desc:
+        "Вмикати тестові збірки з новими функціями до офіційного випуску.",
+    settings_check_now_button: "Перевірити зараз",
+    settings_update_checking: "Перевіряю оновлення…",
+    settings_update_up_to_date: "Встановлено останню версію",
+    settings_update_ready_prefix: "Готова версія",
+    settings_update_readonly:
+        "Тека програми відкрита лише для читання — автооновлення недоступне.",
+    settings_update_failed:
+        "Не вдалося перевірити оновлення. Перевірте мережу і спробуйте пізніше.",
+
+    cookies_sign_in_button: "Увійти через браузер",
+    cookies_forget_action: "Забути вхід через браузер",
+    cookies_forget_title: "Забути вхід через браузер?",
+    cookies_forget_message:
+        "Вкладки «Рекомендації», «Історія YouTube» та «Переглянути пізніше» сховаються, а локальна історія залишиться на пристрої.",
+    cookies_forget_confirm: "Забути",
+    cookies_forgotten_toast: "Вхід через браузер забуто",
+    home_tab_recommended: "Рекомендації",
+    home_tab_yt_history: "Історія YouTube",
+    home_tab_watch_later: "Переглянути пізніше",
+    home_tab_local_history: "На пристрої",
+    cookies_feed_empty_title: "Тут поки порожньо",
+    cookies_feed_empty_message:
+        "YouTube не повернув відео для цього розділу. Спробуйте оновити стрічку.",
+    cookies_relogin_title: "Увійдіть знову",
+    cookies_relogin_button: "Увійти знову",
+    cookies_expiring_prefix: "Оновіть вхід — закінчується через",
+    cookies_expiring_days_suffix: "дн.",
+    cookies_expiring_today: "Оновіть вхід — термін cookies спливає сьогодні",
+    cookies_update_login_button: "Оновити вхід",
+    cookies_wizard_title: "Вхід через браузер",
+    cookies_step_prefix: "Крок",
+    cookies_step_of: "із",
+    cookies_prev_step: "Назад",
+    cookies_next_step: "Далі",
+    cookies_choose_file_button: "Обрати файл",
+    cookies_dialog_title: "Оберіть файл cookies.txt",
+    cookies_dialog_filter_txt: "Файли cookies (*.txt)",
+    cookies_dialog_filter_all: "Усі файли (*.*)",
+    cookies_step1_title: "Відкрийте Firefox",
+    cookies_step1_body:
+        "Запустіть Firefox і відкрийте нове приватне вікно (Ctrl+Shift+P). У приватному вікні сеанс не перетинається зі звичайним браузером, тому вхід працює довше.",
+    cookies_step2_title: "Встановіть розширення «cookies.txt»",
+    cookies_step2_body:
+        "Встановіть у Firefox розширення «Get cookies.txt LOCALLY» (або «cookies.txt»). У налаштуваннях доповнення дозвольте йому роботу в приватних вікнах.",
+    cookies_step3_title: "Відкрийте youtube.com під своїм акаунтом",
+    cookies_step3_body:
+        "Перейдіть на youtube.com і увійдіть у свій акаунт Google. Переконайтеся, що у правому верхньому куті сайту видно ваш значок профілю.",
+    cookies_step4_title: "Експортуйте файл cookies.txt",
+    cookies_step4_body:
+        "На сторінці youtube.com натисніть значок розширення та оберіть «Export» (формат Netscape). Збережіть cookies.txt у «Завантаження» і закрийте приватне вікно.",
+    cookies_step5_title: "Оберіть файл cookies.txt",
+    cookies_step5_body:
+        "Натисніть кнопку «Обрати файл» нижче й укажіть збережений cookies.txt. Програма візьме лише cookies youtube.com і зашифрує їх засобами Windows.",
+    cookies_diagram_private: "Приватне вікно",
+    cookies_diagram_addon: "cookies.txt",
+    cookies_diagram_allow_private: "Приватні вікна: Увімк.",
+    cookies_diagram_signed_in: "Вхід виконано",
+    cookies_diagram_export: "Export",
+    cookies_diagram_encrypted: "Зашифровано",
+    cookies_imported_title: "Вхід через браузер виконано",
+    cookies_imported_delete_prompt:
+        "У вихідному файлі cookies.txt дані вашого сеансу зберігаються відкритим текстом. Програма вже зберегла вхід у зашифрованому вигляді — видаліть вихідний файл.",
+    cookies_delete_file_button: "Видалити файл",
+    cookies_file_deleted_notice: "Вихідний файл видалено.",
+    cookies_file_delete_failed: "Не вдалося видалити файл. Будь ласка, видаліть його вручну.",
+    cookies_done_button: "На головну",
+    cookies_active_notice:
+        "Вхід через браузер уже активний. Ви можете обрати новий cookies.txt для оновлення входу або забути поточний вхід.",
 };
 
 impl Strings {
@@ -868,6 +1239,12 @@ impl Strings {
             "error_auth_code_expired" => self.error_auth_code_expired,
             "error_auth_relogin" => self.error_auth_relogin,
             "error_quota_exceeded" => self.error_quota_exceeded,
+            "error_cookies_format" => self.error_cookies_format,
+            "error_cookies_no_youtube" => self.error_cookies_no_youtube,
+            "error_cookies_not_signed_in" => self.error_cookies_not_signed_in,
+            "error_cookies_expired" => self.error_cookies_expired,
+            "error_cookies_relogin" => self.error_cookies_relogin,
+            "error_cookies_read" => self.error_cookies_read,
             "player_error_network" => self.player_error_network,
             "player_error_decode" => self.player_error_decode,
             "player_error_format" => self.player_error_format,

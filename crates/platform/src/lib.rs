@@ -2,6 +2,7 @@
 
 pub mod crash;
 pub mod dpapi;
+pub mod file_dialog;
 pub mod logging;
 pub mod paths;
 pub mod report;

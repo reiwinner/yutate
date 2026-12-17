@@ -105,6 +105,10 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "app-update" => run_app_update(
             pos("--prerelease").is_some(),
             pos("--apply").is_some(),
+            value("--zip").filter(|v| !v.starts_with("--")),
+            value("--version").filter(|v| !v.starts_with("--")),
+            value("--sha256").filter(|v| !v.starts_with("--")),
+            value("--notes").filter(|v| !v.starts_with("--")),
             app_version,
         ),
         "extras-test" => run_extras_test(
@@ -795,7 +799,22 @@ fn run_extras_test(video_id: Option<String>, app_version: &str) -> i32 {
     i32::from(failed > 0)
 }
 
-fn run_app_update(prerelease: bool, apply: bool, app_version: &str) -> i32 {
+fn version_from_zip_path(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("Yutate-")?;
+    let ver = rest.strip_suffix("-win-x86.zip")?;
+    updater::app_update::version_from_tag(ver)
+}
+
+fn run_app_update(
+    prerelease: bool,
+    apply: bool,
+    local_zip: Option<String>,
+    version_override: Option<String>,
+    sha256_arg: Option<String>,
+    notes: Option<String>,
+    app_version: &str,
+) -> i32 {
     use updater::app_update::{check_latest, Channel};
     let Some(up) = crate::app_update::updater() else {
         println!("app_update ok=false err=no_exe_dir");
@@ -806,6 +825,86 @@ fn run_app_update(prerelease: bool, apply: bool, app_version: &str) -> i32 {
         up.install_dir.display(),
         up.install_dir_writable()
     );
+
+    if let Some(zip_path) = local_zip {
+        let zip_p = Path::new(&zip_path);
+        let bytes = match std::fs::read(zip_p) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("app_update ok=false stage=read_zip err={e}");
+                return 1;
+            }
+        };
+        let version = version_override
+            .or_else(|| version_from_zip_path(zip_p))
+            .unwrap_or_else(|| app_version.to_string());
+        let expected_sha = if let Some(arg) = sha256_arg {
+            let p = Path::new(&arg);
+            if p.is_file() {
+                let text = match std::fs::read_to_string(p) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        println!("app_update ok=false stage=read_sums err={e}");
+                        return 1;
+                    }
+                };
+                let fname = zip_p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                match updater::expected_sha256(&text, fname) {
+                    Some(h) => h,
+                    None => {
+                        println!("app_update ok=false stage=sums err=missing entry for {fname}");
+                        return 1;
+                    }
+                }
+            } else {
+                arg
+            }
+        } else {
+            updater::sha256_hex(&bytes)
+        };
+        if let Err(e) = std::fs::create_dir_all(&up.work_dir) {
+            println!("app_update ok=false stage=work_dir err={e}");
+            return 1;
+        }
+        let t = Instant::now();
+        let staged = match up.stage_bytes(&version, &bytes, &expected_sha) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("app_update ok=false stage=stage_bytes err={e}");
+                return 1;
+            }
+        };
+        if let Some(n) = notes.as_deref() {
+            crate::app_update::save_staged_notes(&up, n);
+        }
+        println!(
+            "app_update source=local staged={} dir={} ms={}",
+            staged.version,
+            staged.dir.display(),
+            t.elapsed().as_millis()
+        );
+        if !apply {
+            println!("app_update ok=true applied=false (добавьте --apply, чтобы заменить файлы)");
+            return 0;
+        }
+        return match up.apply(&staged) {
+            Ok(exe) => {
+                println!(
+                    "app_update ok=true applied=true exe={} (старые файлы — *.old, удалятся при запуске новой версии)",
+                    exe.display()
+                );
+                0
+            }
+            Err(e) => {
+                println!("app_update ok=false stage=apply err={e} (файлы возвращены)");
+                1
+            }
+        };
+    }
+
     let http = match yt_core::net::build_http_client(app_version) {
         Ok(h) => h,
         Err(e) => {

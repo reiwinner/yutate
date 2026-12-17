@@ -1,12 +1,15 @@
-//! Главная страница (хаб) Yutate (задачи 1.B3, 1.B4):
+//! Главная страница (хаб) Yutate (задачи 1.B3, 1.B4, 3.1, 4.1):
 //! - крупная строка поиска с подсказками;
 //! - без входа: секция «Недавно просмотренные» (локальная история с полоской прогресса) или «Найдите что-нибудь»;
-//! - при входе в аккаунт Google: вкладки «Подписки» (до 60 последних видео из RSS каналов) и «Недавно просмотренные»,
+//! - при входе через OAuth: вкладки «Подписки» (до 60 последних видео из RSS каналов) и «Недавно просмотренные»,
 //!   кнопка «Все подписки ›» → `SubscriptionsPage`;
-//! - в панели команд: «Войти» (только если настроен `oauth.json` / `account::session()`),
-//!   либо «Обновить» и «Выйти» (с подтверждением) при входе;
-//! - при `NeedsRelogin` перенаправляет на экран входа `LoginPage`;
-//! - в `on_enter` запускает фоновую проверку обновления видеодвижка (`services::maybe_update_engine`).
+//! - при входе через cookies (3.1): вкладки «Рекомендации» (`FEwhat_to_watch`), «Подписки» (`FEsubscriptions`),
+//!   «История YouTube» (`FEhistory`), «Смотреть позже» (`WL`) и «На устройстве» с подгрузкой `CookieMore`,
+//!   напоминание об истечении за 7 дней до `login_expires`, экран «Войдите заново» при 401/403,
+//!   пункт «Забыть вход через браузер» в панели команд;
+//! - самообновление клиента (4.1): в `on_enter` вызывается `maybe_check_app_update(ctx, false)`,
+//!   при `Ready` — полоса «Доступна новая версия» с «Что нового» и «Перезапустить» (только на главной),
+//!   после `--after-update` — тост «Обновлено до <версия>».
 
 use metro_ui::widgets::{
     Button, ButtonStyle, HorizontalTileGrid, ProgressRing, StatusView, TileGridEvent, VideoTileData,
@@ -15,34 +18,147 @@ use metro_ui::{
     AppMessage, Color, CommandAction, InputEvent, Key, Modifiers, Page, PageContext, PointerButton,
     Rect, RenderContext, Size, Strings, TextAlign, TextStyle,
 };
-use yt_core::VideoCard;
+use updater::app_update::ReleaseInfo;
+use yt_core::feed::{FeedState, FeedStatus};
+use yt_core::{Item, VideoCard};
 
 use crate::account;
+use crate::app_update::format_release_notes_plain;
 use crate::pages::dearrow_ui;
 use crate::pages::search_bar::{extract_youtube_video_id, SearchBar, SearchBarAction};
 use crate::pages::{
-    page_left_margin, LiveSelftest, LoginPage, SearchPage, SelftestStep, SettingsPage,
-    SubscriptionsPage, VideoPage,
+    page_left_margin, CookieLoginPage, LiveSelftest, LoginPage, SearchPage, SelftestMode,
+    SelftestStep, SettingsPage, SubscriptionsPage, VideoPage,
 };
 use crate::services::{
-    self, BrandingReady, DataRequest, DataResult, EngineUpdateReply, SubscriptionFeedData,
+    self, AppUpdateApplyReply, AppUpdateReply, BrandingReady, DataRequest, DataResult,
+    EngineUpdateReply, ForgetCookiesReply, SubscriptionFeedData,
 };
 
 const RECENT_LIMIT: usize = 60;
+/// Лимит видео в памяти на одну вкладку cookies (400 × ~300 Б ≈ 120 КиБ, AGENTS.md правило 4).
+const COOKIE_FEED_MAX_ITEMS: usize = 400;
+/// Предупреждать об истечении cookies за 7 суток до `login_expires`.
+pub const COOKIES_EXPIRY_WARN_SECS: u64 = 7 * 24 * 3600;
 const SELFTEST_TIMER_ID: u32 = 201;
 
 const CMD_CLEAR_HISTORY: &str = "home:clear_history";
 const CMD_SIGN_IN: &str = "home:sign_in";
 const CMD_SIGN_OUT: &str = "home:sign_out";
+const CMD_SIGN_IN_COOKIES: &str = "home:sign_in_cookies";
+const CMD_FORGET_COOKIES: &str = "home:forget_cookies";
 const CMD_REFRESH_SUBS: &str = "home:refresh_subs";
 
 const PIVOT_ROW_Y: f32 = 68.0;
 const PIVOT_ROW_H: f32 = 42.0;
 
+/// Возвращает `Some(days_left)` (0..=7), если срок cookies истекает в ближайшие 7 дней.
+pub fn cookie_expiry_warning_days(login_expires: Option<u64>, now_unix: u64) -> Option<u64> {
+    let exp = login_expires?;
+    let remaining = exp.saturating_sub(now_unix);
+    if remaining <= COOKIES_EXPIRY_WARN_SECS {
+        Some(remaining.div_ceil(86_400))
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HomeTab {
+    Recommended,
     Subscriptions,
-    History,
+    YoutubeHistory,
+    WatchLater,
+    LocalHistory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CookieFeedKind {
+    Recommended,
+    Subscriptions,
+    YoutubeHistory,
+    WatchLater,
+}
+
+impl CookieFeedKind {
+    const ALL: [Self; 4] = [
+        Self::Recommended,
+        Self::Subscriptions,
+        Self::YoutubeHistory,
+        Self::WatchLater,
+    ];
+
+    fn from_tab(tab: HomeTab) -> Option<Self> {
+        match tab {
+            HomeTab::Recommended => Some(Self::Recommended),
+            HomeTab::Subscriptions => Some(Self::Subscriptions),
+            HomeTab::YoutubeHistory => Some(Self::YoutubeHistory),
+            HomeTab::WatchLater => Some(Self::WatchLater),
+            HomeTab::LocalHistory => None,
+        }
+    }
+
+    fn idx(self) -> usize {
+        match self {
+            Self::Recommended => 0,
+            Self::Subscriptions => 1,
+            Self::YoutubeHistory => 2,
+            Self::WatchLater => 3,
+        }
+    }
+
+    fn request(self) -> DataRequest {
+        match self {
+            Self::Recommended => DataRequest::CookieFeed("FEwhat_to_watch"),
+            Self::Subscriptions => DataRequest::CookieFeed("FEsubscriptions"),
+            Self::YoutubeHistory => DataRequest::CookieFeed("FEhistory"),
+            Self::WatchLater => DataRequest::WatchLater,
+        }
+    }
+}
+
+struct CookieTabFeed {
+    feed: FeedState<Item>,
+    videos: Vec<VideoCard>,
+    tiles: Vec<VideoTileData>,
+    needs_relogin: bool,
+    failed_more_text: String,
+}
+
+impl Default for CookieTabFeed {
+    fn default() -> Self {
+        let mut feed = FeedState::default();
+        feed.max_items = COOKIE_FEED_MAX_ITEMS;
+        Self {
+            feed,
+            videos: Vec::new(),
+            tiles: Vec::new(),
+            needs_relogin: false,
+            failed_more_text: String::new(),
+        }
+    }
+}
+
+impl CookieTabFeed {
+    fn clear(&mut self) {
+        self.feed = FeedState::default();
+        self.feed.max_items = COOKIE_FEED_MAX_ITEMS;
+        self.videos.clear();
+        self.tiles.clear();
+        self.needs_relogin = false;
+        self.failed_more_text.clear();
+    }
+
+    fn show_grid(&self) -> bool {
+        !self.videos.is_empty()
+            && matches!(
+                self.feed.status(),
+                FeedStatus::Ready
+                    | FeedStatus::LoadingMore
+                    | FeedStatus::End
+                    | FeedStatus::FailedMore(_)
+            )
+    }
 }
 
 enum SubFeedState {
@@ -57,48 +173,97 @@ enum SubFeedState {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeModal {
+    None,
+    SignOutOAuth,
+    ForgetCookies,
+    WhatsNew,
+}
+
 pub struct HomePage {
     title: String,
     section_recent_heading: String,
     section_subs_heading: String,
+    tab_recommended_label: String,
+    tab_yt_history_label: String,
+    tab_watch_later_label: String,
+    tab_local_history_label: String,
     all_subs_label: String,
     subs_loading_label: String,
+    loading_label: String,
+    loading_more_label: String,
     sign_out_title: String,
     sign_out_message: String,
+    forget_cookies_title: String,
+    forget_cookies_message: String,
+
+    // Локализованные строки 4.1 (обновление) и 3.1 (напоминание об истечении).
+    str_update_available_prefix: String,
+    str_update_whats_new_title_prefix: String,
+    str_update_notes_empty: String,
+    str_update_applying: String,
+    str_cookies_expiring_prefix: String,
+    str_cookies_expiring_days_suffix: String,
+    str_cookies_expiring_today: String,
 
     search: SearchBar,
-    signed_in: bool,
+    oauth_signed_in: bool,
+    cookies_signed_in: bool,
+    cookie_expiry_warn_days: Option<u64>,
+    expiry_banner_rect: Rect,
+    expiry_update_btn: Button,
+
     active_tab: HomeTab,
     hovered_tab: Option<HomeTab>,
-    tab_subs_rect: Rect,
-    tab_history_rect: Rect,
+    tab_rects: Vec<(HomeTab, Rect)>,
     all_subs_btn: Button,
+    more_ring: ProgressRing,
+    retry_more_btn: Button,
 
     // Локальная история.
     recent_cards: Vec<VideoCard>,
     recent_tiles: Vec<VideoTileData>,
 
-    // Подписки (при входе).
+    // Подписки OAuth (при входе без cookies).
     sub_state: SubFeedState,
     sub_channels_count: Option<usize>,
     sub_videos: Vec<VideoCard>,
     sub_tiles: Vec<VideoTileData>,
     relogin_prompted: bool,
 
+    // 4 ленты cookies (3.1): Рекомендации, Подписки, История YouTube, Смотреть позже.
+    cookie_feeds: [CookieTabFeed; 4],
+
     // Единая retained-сетка (показывает активную вкладку — экономит видеопамять на планшете).
     grid: HorizontalTileGrid,
     loading_ring: ProgressRing,
     status_view: StatusView,
 
-    // Подтверждение выхода из аккаунта (в стиле Windows 8.1 MessageDialog).
-    confirm_sign_out: bool,
+    // Самообновление клиента (4.1): полоса внизу главной и окно «Что нового».
+    after_update_toast_pending: bool,
+    update_ready: Option<ReleaseInfo>,
+    update_banner_dismissed: bool,
+    update_applying: bool,
+    update_banner_rect: Rect,
+    update_whats_new_btn: Button,
+    update_restart_btn: Button,
+    update_dismiss_btn: Button,
+    whats_new_scroll_y: f32,
+    whats_new_restart_btn: Button,
+    whats_new_close_btn: Button,
+
+    // Модальный оверлей (выход OAuth / забыть cookies / Что нового).
+    active_modal: HomeModal,
     sign_out_ticket: Option<u64>,
+    forgetting_cookies: bool,
     dialog_band_rect: Rect,
     confirm_sign_out_btn: Button,
     cancel_sign_out_btn: Button,
 
     size: Size,
     open_login_once: bool,
+    open_cookies_login_once: bool,
     open_subscriptions_once: bool,
     open_settings_once: bool,
     str_dearrow_orig_prefix: String,
@@ -109,6 +274,8 @@ pub struct HomePage {
     selftest_logged_suggest: bool,
     selftest_logged_video_history: bool,
     selftest_history_logged_tick: Option<u32>,
+    selftest_cookies_forget_sent: bool,
+    selftest_update_action_sent: bool,
 }
 
 impl HomePage {
@@ -117,20 +284,40 @@ impl HomePage {
             title: s.app_title.to_string(),
             section_recent_heading: s.home_recent_heading.to_string(),
             section_subs_heading: s.home_subscriptions_heading.to_string(),
+            tab_recommended_label: s.home_tab_recommended.to_string(),
+            tab_yt_history_label: s.home_tab_yt_history.to_string(),
+            tab_watch_later_label: s.home_tab_watch_later.to_string(),
+            tab_local_history_label: s.home_tab_local_history.to_string(),
             all_subs_label: s.home_all_subscriptions.to_string(),
             subs_loading_label: s.subs_loading.to_string(),
+            loading_label: s.loading_label.to_string(),
+            loading_more_label: s.loading_more_label.to_string(),
             sign_out_title: s.account_sign_out_title.to_string(),
             sign_out_message: s.account_sign_out_message.to_string(),
+            forget_cookies_title: s.cookies_forget_title.to_string(),
+            forget_cookies_message: s.cookies_forget_message.to_string(),
+            str_update_available_prefix: s.update_available_prefix.to_string(),
+            str_update_whats_new_title_prefix: s.update_whats_new_title_prefix.to_string(),
+            str_update_notes_empty: s.update_notes_empty.to_string(),
+            str_update_applying: s.update_applying_label.to_string(),
+            str_cookies_expiring_prefix: s.cookies_expiring_prefix.to_string(),
+            str_cookies_expiring_days_suffix: s.cookies_expiring_days_suffix.to_string(),
+            str_cookies_expiring_today: s.cookies_expiring_today.to_string(),
             search: SearchBar::new(s.search_placeholder, s.search_button),
-            signed_in: false,
-            active_tab: HomeTab::History,
+            oauth_signed_in: false,
+            cookies_signed_in: false,
+            cookie_expiry_warn_days: None,
+            expiry_banner_rect: Rect::default(),
+            expiry_update_btn: Button::new(s.cookies_update_login_button, ButtonStyle::Standard),
+            active_tab: HomeTab::LocalHistory,
             hovered_tab: None,
-            tab_subs_rect: Rect::default(),
-            tab_history_rect: Rect::default(),
+            tab_rects: Vec::new(),
             all_subs_btn: Button::new(
                 format!("{} ›", s.home_all_subscriptions),
                 ButtonStyle::Standard,
             ),
+            more_ring: ProgressRing::new(false),
+            retry_more_btn: Button::new(s.retry_button, ButtonStyle::Standard),
             recent_cards: Vec::new(),
             recent_tiles: Vec::new(),
             sub_state: SubFeedState::Idle,
@@ -138,6 +325,7 @@ impl HomePage {
             sub_videos: Vec::new(),
             sub_tiles: Vec::new(),
             relogin_prompted: false,
+            cookie_feeds: Default::default(),
             grid: HorizontalTileGrid::new(),
             loading_ring: ProgressRing::new(false),
             status_view: StatusView::new(
@@ -146,13 +334,26 @@ impl HomePage {
                 s.home_empty_message,
                 Some(s.home_empty_action),
             ),
-            confirm_sign_out: false,
+            after_update_toast_pending: false,
+            update_ready: None,
+            update_banner_dismissed: false,
+            update_applying: false,
+            update_banner_rect: Rect::default(),
+            update_whats_new_btn: Button::new(s.update_whats_new_button, ButtonStyle::Standard),
+            update_restart_btn: Button::new(s.update_restart_button, ButtonStyle::Accent),
+            update_dismiss_btn: Button::new("✕", ButtonStyle::Subtle),
+            whats_new_scroll_y: 0.0,
+            whats_new_restart_btn: Button::new(s.update_restart_button, ButtonStyle::Accent),
+            whats_new_close_btn: Button::new(s.update_close_button, ButtonStyle::Standard),
+            active_modal: HomeModal::None,
             sign_out_ticket: None,
+            forgetting_cookies: false,
             dialog_band_rect: Rect::default(),
             confirm_sign_out_btn: Button::new(s.account_sign_out, ButtonStyle::Accent),
             cancel_sign_out_btn: Button::new(s.cancel_button, ButtonStyle::Standard),
             size: Size::default(),
             open_login_once: false,
+            open_cookies_login_once: false,
             open_subscriptions_once: false,
             open_settings_once: false,
             str_dearrow_orig_prefix: s.dearrow_original_prefix.to_string(),
@@ -163,12 +364,26 @@ impl HomePage {
             selftest_logged_suggest: false,
             selftest_logged_video_history: false,
             selftest_history_logged_tick: None,
+            selftest_cookies_forget_sent: false,
+            selftest_update_action_sent: false,
         }
+    }
+
+    /// Показать тост «Обновлено до <версия>» после старта с `--after-update` (4.1).
+    pub fn with_after_update(mut self) -> Self {
+        self.after_update_toast_pending = true;
+        self
     }
 
     /// Открыть экран входа сразу при первом показе главной (флаг `--open-login` для проверки).
     pub fn with_open_login(mut self) -> Self {
         self.open_login_once = true;
+        self
+    }
+
+    /// Открыть мастер входа через браузер сразу при первом показе главной (флаг `--open-cookies-login`).
+    pub fn with_open_cookies_login(mut self) -> Self {
+        self.open_cookies_login_once = true;
         self
     }
 
@@ -184,12 +399,48 @@ impl HomePage {
         self
     }
 
+    fn has_tabs(&self) -> bool {
+        self.cookies_signed_in || self.oauth_signed_in
+    }
+
+    fn visible_tabs(&self) -> Vec<HomeTab> {
+        if self.cookies_signed_in {
+            vec![
+                HomeTab::Recommended,
+                HomeTab::Subscriptions,
+                HomeTab::YoutubeHistory,
+                HomeTab::WatchLater,
+                HomeTab::LocalHistory,
+            ]
+        } else if self.oauth_signed_in {
+            vec![HomeTab::Subscriptions, HomeTab::LocalHistory]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn active_cookie_kind(&self) -> Option<CookieFeedKind> {
+        if !self.cookies_signed_in {
+            return None;
+        }
+        CookieFeedKind::from_tab(self.active_tab)
+    }
+
     fn active_cards(&self) -> &[VideoCard] {
-        if self.signed_in && self.active_tab == HomeTab::Subscriptions {
+        if let Some(kind) = self.active_cookie_kind() {
+            return &self.cookie_feeds[kind.idx()].videos;
+        }
+        if self.oauth_signed_in && self.active_tab == HomeTab::Subscriptions {
             &self.sub_videos
         } else {
             &self.recent_cards
         }
+    }
+
+    fn show_update_banner(&self) -> bool {
+        self.update_ready.is_some()
+            && !self.update_banner_dismissed
+            && self.active_modal == HomeModal::None
     }
 
     fn maybe_request_visible_dearrow(&mut self, ctx: &PageContext<'_>) {
@@ -231,6 +482,14 @@ impl HomePage {
         self.update_all_subs_button_label();
     }
 
+    fn clear_cookie_feeds_ui(&mut self) {
+        for cf in &mut self.cookie_feeds {
+            cf.clear();
+        }
+        self.cookie_expiry_warn_days = None;
+        self.more_ring.set_active(false);
+    }
+
     fn start_subscriptions_load(&mut self, ctx: &mut PageContext<'_>, force_refresh: bool) {
         if force_refresh {
             services::invalidate_subscriptions_cache();
@@ -249,6 +508,41 @@ impl HomePage {
         }
         ctx.set_animating(true);
         ctx.request_redraw();
+    }
+
+    fn start_cookie_feed_load(&mut self, ctx: &mut PageContext<'_>, kind: CookieFeedKind) {
+        let cf = &mut self.cookie_feeds[kind.idx()];
+        cf.clear();
+        let ticket = services::request(ctx, kind.request());
+        cf.feed.start(ticket);
+        if self.active_cookie_kind() == Some(kind) {
+            self.loading_ring.set_active(true);
+            self.more_ring.set_active(false);
+            self.grid.set_items(Vec::new(), false);
+            self.grid.hide(ctx);
+        }
+        ctx.set_animating(true);
+        ctx.request_redraw();
+    }
+
+    fn trigger_cookie_load_more(&mut self, ctx: &mut PageContext<'_>) {
+        let Some(kind) = self.active_cookie_kind() else {
+            self.grid.set_loading_more(false);
+            return;
+        };
+        let cf = &mut self.cookie_feeds[kind.idx()];
+        let Some(token) = cf.feed.next_token().map(str::to_owned) else {
+            self.grid.set_loading_more(false);
+            return;
+        };
+        let ticket = services::request(ctx, DataRequest::CookieMore(token));
+        if cf.feed.start_more(ticket) {
+            self.more_ring.set_active(true);
+            ctx.set_animating(true);
+            ctx.request_redraw();
+        } else {
+            self.grid.set_loading_more(false);
+        }
     }
 
     fn apply_subscription_feed(&mut self, ctx: &mut PageContext<'_>, feed: SubscriptionFeedData) {
@@ -271,7 +565,10 @@ impl HomePage {
     }
 
     fn show_grid(&self) -> bool {
-        if !self.signed_in || self.active_tab == HomeTab::History {
+        if let Some(kind) = self.active_cookie_kind() {
+            return self.cookie_feeds[kind.idx()].show_grid();
+        }
+        if !self.oauth_signed_in || self.active_tab == HomeTab::LocalHistory {
             !self.recent_cards.is_empty()
         } else {
             matches!(self.sub_state, SubFeedState::Ready) && !self.sub_videos.is_empty()
@@ -280,7 +577,80 @@ impl HomePage {
 
     fn sync_active_view(&mut self, ctx: &mut PageContext<'_>) {
         let s = ctx.strings();
-        if !self.signed_in || self.active_tab == HomeTab::History {
+
+        // 1. Активна одна из 4 вкладок cookies (3.1).
+        if let Some(kind) = self.active_cookie_kind() {
+            let cf = &self.cookie_feeds[kind.idx()];
+            match cf.feed.status() {
+                FeedStatus::Idle | FeedStatus::LoadingFirst => {
+                    self.grid.set_items(Vec::new(), false);
+                    self.grid.hide(ctx);
+                    self.loading_ring.set_active(true);
+                    self.more_ring.set_active(false);
+                }
+                FeedStatus::Empty => {
+                    self.loading_ring.set_active(false);
+                    self.more_ring.set_active(false);
+                    self.grid.set_items(Vec::new(), false);
+                    self.grid.hide(ctx);
+                    self.status_view = StatusView::new(
+                        "★",
+                        s.cookies_feed_empty_title,
+                        s.cookies_feed_empty_message,
+                        Some(s.subs_refresh),
+                    );
+                }
+                FeedStatus::FailedFirst(key) => {
+                    self.loading_ring.set_active(false);
+                    self.more_ring.set_active(false);
+                    self.grid.set_items(Vec::new(), false);
+                    self.grid.hide(ctx);
+                    if cf.needs_relogin {
+                        self.status_view = StatusView::new(
+                            "!",
+                            s.cookies_relogin_title,
+                            s.error_text(key),
+                            Some(s.cookies_relogin_button),
+                        );
+                    } else {
+                        self.status_view = StatusView::new(
+                            "!",
+                            s.error_heading,
+                            s.error_text(key),
+                            Some(s.retry_button),
+                        );
+                    }
+                }
+                FeedStatus::Ready
+                | FeedStatus::LoadingMore
+                | FeedStatus::End
+                | FeedStatus::FailedMore(_) => {
+                    self.loading_ring.set_active(false);
+                    self.more_ring
+                        .set_active(matches!(cf.feed.status(), FeedStatus::LoadingMore));
+                    if cf.tiles.is_empty() {
+                        self.grid.set_items(Vec::new(), false);
+                        self.grid.hide(ctx);
+                        self.status_view = StatusView::new(
+                            "★",
+                            s.cookies_feed_empty_title,
+                            s.cookies_feed_empty_message,
+                            Some(s.subs_refresh),
+                        );
+                    } else {
+                        let has_more = cf.feed.next_token().is_some();
+                        self.grid.set_items(cf.tiles.clone(), has_more);
+                        self.last_dearrow_range = 0..0;
+                        dearrow_ui::sync_grid_titles(ctx, &cf.videos, &mut self.grid);
+                    }
+                }
+            }
+            return;
+        }
+
+        // 2. Локальная история.
+        self.more_ring.set_active(false);
+        if !self.oauth_signed_in || self.active_tab == HomeTab::LocalHistory {
             self.loading_ring.set_active(false);
             if self.recent_tiles.is_empty() {
                 self.grid.set_items(Vec::new(), false);
@@ -299,7 +669,7 @@ impl HomePage {
             return;
         }
 
-        // Активна вкладка «Подписки».
+        // 3. Активна вкладка «Подписки» (OAuth + RSS).
         match &self.sub_state {
             SubFeedState::Idle | SubFeedState::Loading { .. } => {
                 self.grid.set_items(Vec::new(), false);
@@ -355,13 +725,53 @@ impl HomePage {
             return;
         }
         self.active_tab = tab;
-        if tab == HomeTab::Subscriptions && matches!(self.sub_state, SubFeedState::Idle) {
+        if let Some(kind) = self.active_cookie_kind() {
+            if matches!(
+                self.cookie_feeds[kind.idx()].feed.status(),
+                FeedStatus::Idle
+            ) {
+                self.start_cookie_feed_load(ctx, kind);
+            }
+        } else if self.oauth_signed_in
+            && tab == HomeTab::Subscriptions
+            && matches!(self.sub_state, SubFeedState::Idle)
+        {
             self.start_subscriptions_load(ctx, false);
         }
         self.sync_active_view(ctx);
         let sz = self.size;
         self.layout(ctx, sz);
         ctx.request_redraw();
+    }
+
+    fn tab_label(&self, tab: HomeTab) -> String {
+        match tab {
+            HomeTab::Recommended => self.tab_recommended_label.clone(),
+            HomeTab::Subscriptions => {
+                if !self.cookies_signed_in
+                    && matches!(self.sub_state, SubFeedState::Ready)
+                    && !self.sub_videos.is_empty()
+                {
+                    format!("{} ({})", self.section_subs_heading, self.sub_videos.len())
+                } else {
+                    self.section_subs_heading.clone()
+                }
+            }
+            HomeTab::YoutubeHistory => self.tab_yt_history_label.clone(),
+            HomeTab::WatchLater => self.tab_watch_later_label.clone(),
+            HomeTab::LocalHistory => {
+                let base = if self.cookies_signed_in {
+                    &self.tab_local_history_label
+                } else {
+                    &self.section_recent_heading
+                };
+                if self.recent_cards.is_empty() {
+                    base.clone()
+                } else {
+                    format!("{base} ({})", self.recent_cards.len())
+                }
+            }
+        }
     }
 
     fn open_search(&self, ctx: &mut PageContext<'_>, query: String) {
@@ -387,9 +797,32 @@ impl HomePage {
         ctx.navigate(Box::new(LoginPage::new(s)));
     }
 
+    fn open_cookies_login(&self, ctx: &mut PageContext<'_>) {
+        let s = ctx.strings();
+        ctx.navigate(Box::new(CookieLoginPage::with_selftest(
+            s,
+            self.selftest.clone(),
+        )));
+    }
+
     fn open_all_subscriptions(&self, ctx: &mut PageContext<'_>) {
         let s = ctx.strings();
         ctx.navigate(Box::new(SubscriptionsPage::new(s)));
+    }
+
+    fn trigger_apply_update(&mut self, ctx: &mut PageContext<'_>) {
+        if self.update_applying || self.update_ready.is_none() {
+            return;
+        }
+        self.update_applying = true;
+        self.update_restart_btn.enabled = false;
+        self.update_restart_btn
+            .set_label(self.str_update_applying.clone());
+        self.whats_new_restart_btn.enabled = false;
+        self.whats_new_restart_btn
+            .set_label(self.str_update_applying.clone());
+        services::apply_app_update_async(ctx);
+        ctx.request_redraw();
     }
 
     fn advance_selftest(&mut self, ctx: &mut PageContext<'_>) {
@@ -550,6 +983,89 @@ impl HomePage {
                     ctx.request_exit();
                 }
             }
+            // Автотест 3.1 (`--cookies-selftest`).
+            SelftestStep::CookiesOpenWizard if ticks >= 2 => {
+                st.set_step(SelftestStep::CookiesWizardSteps);
+                self.open_cookies_login(ctx);
+            }
+            SelftestStep::CookiesHomeTabs => {
+                if ticks == 5 {
+                    let tabs = self.visible_tabs();
+                    let tabs_ok = self.cookies_signed_in
+                        && tabs.contains(&HomeTab::Recommended)
+                        && tabs.contains(&HomeTab::Subscriptions)
+                        && tabs.contains(&HomeTab::YoutubeHistory)
+                        && tabs.contains(&HomeTab::WatchLater);
+                    let warn_ok = self.cookie_expiry_warn_days.is_some();
+                    st.record_cookies_home(tabs_ok, warn_ok);
+                    platform::logging::info(&format!(
+                        "selftest_stage=cookies_home_tabs tabs_ok={tabs_ok} warn_days={:?}",
+                        self.cookie_expiry_warn_days
+                    ));
+                }
+                if ticks >= 12 {
+                    self.selftest_cookies_forget_sent = false;
+                    st.set_step(SelftestStep::CookiesForget);
+                }
+            }
+            SelftestStep::CookiesForget => {
+                if !self.selftest_cookies_forget_sent {
+                    self.selftest_cookies_forget_sent = true;
+                    self.forgetting_cookies = true;
+                    services::forget_cookies_async(ctx);
+                } else if !self.forgetting_cookies && ticks >= 6 {
+                    let ok = !self.cookies_signed_in && account::cookie_jar().is_none();
+                    platform::logging::info(&format!("selftest_stage=cookies_forgotten ok={ok}"));
+                    st.finish_cookies_flow(ok);
+                    ctx.request_exit();
+                }
+            }
+            // Автотест 4.1 (`--update-selftest`).
+            SelftestStep::UpdateWaitBanner => {
+                if self.update_ready.is_some() {
+                    if !self.selftest_update_action_sent && ticks >= 4 {
+                        self.selftest_update_action_sent = true;
+                        let ver = self
+                            .update_ready
+                            .as_ref()
+                            .map(|r| r.version.as_str())
+                            .unwrap_or("");
+                        platform::logging::info(&format!(
+                            "selftest_stage=update_banner version={ver}"
+                        ));
+                    } else if self.selftest_update_action_sent && ticks >= 10 {
+                        self.selftest_update_action_sent = false;
+                        self.active_modal = HomeModal::WhatsNew;
+                        self.whats_new_scroll_y = 0.0;
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.request_redraw();
+                        st.set_step(SelftestStep::UpdateWhatsNew);
+                    }
+                } else if ticks >= 40 {
+                    platform::logging::warn("selftest_stage=update_banner timeout");
+                    ctx.request_exit();
+                }
+            }
+            SelftestStep::UpdateWhatsNew => {
+                if ticks == 5 {
+                    platform::logging::info("selftest_stage=update_whats_new");
+                }
+                if ticks >= 10 {
+                    self.selftest_update_action_sent = false;
+                    st.set_step(SelftestStep::UpdateApply);
+                }
+            }
+            SelftestStep::UpdateApply => {
+                if !self.selftest_update_action_sent {
+                    self.selftest_update_action_sent = true;
+                    platform::logging::info("selftest_stage=update_apply");
+                    self.trigger_apply_update(ctx);
+                } else if ticks >= 40 {
+                    platform::logging::warn("selftest_stage=update_apply timeout");
+                    ctx.request_exit();
+                }
+            }
             SelftestStep::Done if ticks >= 6 => {
                 ctx.request_exit();
             }
@@ -568,38 +1084,99 @@ impl Page for HomePage {
         self.title = s.app_title.to_string();
         self.section_recent_heading = s.home_recent_heading.to_string();
         self.section_subs_heading = s.home_subscriptions_heading.to_string();
+        self.tab_recommended_label = s.home_tab_recommended.to_string();
+        self.tab_yt_history_label = s.home_tab_yt_history.to_string();
+        self.tab_watch_later_label = s.home_tab_watch_later.to_string();
+        self.tab_local_history_label = s.home_tab_local_history.to_string();
         self.all_subs_label = s.home_all_subscriptions.to_string();
         self.subs_loading_label = s.subs_loading.to_string();
+        self.loading_label = s.loading_label.to_string();
+        self.loading_more_label = s.loading_more_label.to_string();
         self.sign_out_title = s.account_sign_out_title.to_string();
         self.sign_out_message = s.account_sign_out_message.to_string();
+        self.forget_cookies_title = s.cookies_forget_title.to_string();
+        self.forget_cookies_message = s.cookies_forget_message.to_string();
+        self.str_update_available_prefix = s.update_available_prefix.to_string();
+        self.str_update_whats_new_title_prefix = s.update_whats_new_title_prefix.to_string();
+        self.str_update_notes_empty = s.update_notes_empty.to_string();
+        self.str_update_applying = s.update_applying_label.to_string();
+        self.str_cookies_expiring_prefix = s.cookies_expiring_prefix.to_string();
+        self.str_cookies_expiring_days_suffix = s.cookies_expiring_days_suffix.to_string();
+        self.str_cookies_expiring_today = s.cookies_expiring_today.to_string();
         self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.search
             .set_labels(s.search_placeholder, s.search_button);
+        self.expiry_update_btn
+            .set_label(s.cookies_update_login_button);
+        self.retry_more_btn.set_label(s.retry_button);
+        self.update_whats_new_btn
+            .set_label(s.update_whats_new_button);
+        if !self.update_applying {
+            self.update_restart_btn.set_label(s.update_restart_button);
+            self.whats_new_restart_btn
+                .set_label(s.update_restart_button);
+        }
+        self.whats_new_close_btn.set_label(s.update_close_button);
         self.confirm_sign_out_btn.set_label(s.account_sign_out);
         self.cancel_sign_out_btn.set_label(s.cancel_button);
         self.update_all_subs_button_label();
 
-        // Раз в сутки проверяем обновление yt-dlp в фоне (в режиме самотеста не мешаем сети).
+        // После перезапуска из самообновления (`--after-update`) показываем тост «Обновлено до …».
+        if self.after_update_toast_pending {
+            self.after_update_toast_pending = false;
+            let toast = format!("{} {}", s.update_updated_to_prefix, crate::APP_VERSION);
+            platform::logging::info(&format!(
+                "app update: after-update toast version={}",
+                crate::APP_VERSION
+            ));
+            ctx.show_toast(toast);
+        }
+
+        let is_update_selftest = matches!(
+            self.selftest.as_ref().map(|st| st.mode()),
+            Some(SelftestMode::UpdateFlow)
+        );
+        let is_cookies_selftest = matches!(
+            self.selftest.as_ref().map(|st| st.mode()),
+            Some(SelftestMode::CookiesFlow)
+        );
+
+        // Раз в сутки проверяем обновление yt-dlp и самого клиента в фоне.
         if self.selftest.is_none() {
             services::maybe_update_engine(ctx, false);
+        }
+        if self.selftest.is_none() || is_update_selftest {
+            if let Some(rel) = services::ready_app_update() {
+                self.update_ready = Some(rel);
+            }
+            services::maybe_check_app_update(ctx, false);
         }
 
         self.reload_history_data(ctx);
 
-        let now_signed_in = account::session()
+        let now_oauth = account::session()
             .map(|sess| sess.is_signed_in())
             .unwrap_or(false);
+        let jar = account::cookie_jar();
+        let now_cookies = jar.is_some();
 
+        if self.open_cookies_login_once {
+            self.open_cookies_login_once = false;
+            self.open_cookies_login(ctx);
+            return;
+        }
         if self.open_login_once {
             self.open_login_once = false;
             if account::session().is_some() {
                 self.open_login(ctx);
-                return;
+            } else {
+                self.open_cookies_login(ctx);
             }
+            return;
         }
         if self.open_subscriptions_once {
             self.open_subscriptions_once = false;
-            if now_signed_in {
+            if now_oauth {
                 self.open_all_subscriptions(ctx);
                 return;
             }
@@ -611,29 +1188,72 @@ impl Page for HomePage {
             return;
         }
 
-        if self.selftest.is_some() {
-            self.signed_in = false;
-            self.active_tab = HomeTab::History;
-        } else if now_signed_in {
-            let just_signed_in = !self.signed_in;
-            self.signed_in = true;
-            if just_signed_in {
-                self.active_tab = HomeTab::Subscriptions;
-                self.relogin_prompted = false;
+        if self.selftest.is_some() && !is_cookies_selftest {
+            self.oauth_signed_in = false;
+            self.cookies_signed_in = false;
+            self.cookie_expiry_warn_days = None;
+            self.active_tab = HomeTab::LocalHistory;
+        } else {
+            // Состояние входа через cookies (3.1).
+            self.cookie_expiry_warn_days = jar.as_ref().and_then(|j| {
+                cookie_expiry_warning_days(j.login_expires(), yt_core::auth::now_unix())
+            });
+
+            if now_cookies {
+                let just_cookie_in = !self.cookies_signed_in;
+                self.cookies_signed_in = true;
+                if just_cookie_in {
+                    self.active_tab = HomeTab::Recommended;
+                    for cf in &mut self.cookie_feeds {
+                        cf.clear();
+                    }
+                }
+                if let Some(kind) = self.active_cookie_kind() {
+                    if !is_cookies_selftest
+                        && matches!(
+                            self.cookie_feeds[kind.idx()].feed.status(),
+                            FeedStatus::Idle | FeedStatus::FailedFirst(_)
+                        )
+                    {
+                        self.start_cookie_feed_load(ctx, kind);
+                    }
+                }
+            } else if self.cookies_signed_in {
+                self.cookies_signed_in = false;
+                self.clear_cookie_feeds_ui();
+                self.active_tab = if now_oauth {
+                    HomeTab::Subscriptions
+                } else {
+                    HomeTab::LocalHistory
+                };
             }
-            if just_signed_in
-                || services::cached_subscription_feed().is_none()
-                || matches!(
-                    self.sub_state,
-                    SubFeedState::Idle | SubFeedState::Error { .. }
-                )
-            {
-                self.start_subscriptions_load(ctx, false);
+
+            // Состояние входа через OAuth (1.B4).
+            if now_oauth {
+                let just_oauth_in = !self.oauth_signed_in;
+                self.oauth_signed_in = true;
+                if !self.cookies_signed_in {
+                    if just_oauth_in {
+                        self.active_tab = HomeTab::Subscriptions;
+                        self.relogin_prompted = false;
+                    }
+                    if just_oauth_in
+                        || services::cached_subscription_feed().is_none()
+                        || matches!(
+                            self.sub_state,
+                            SubFeedState::Idle | SubFeedState::Error { .. }
+                        )
+                    {
+                        self.start_subscriptions_load(ctx, false);
+                    }
+                }
+            } else if self.oauth_signed_in {
+                self.oauth_signed_in = false;
+                self.clear_subscriptions_ui();
+                if !self.cookies_signed_in {
+                    self.active_tab = HomeTab::LocalHistory;
+                }
             }
-        } else if self.signed_in {
-            self.signed_in = false;
-            self.clear_subscriptions_ui();
-            self.active_tab = HomeTab::History;
         }
 
         self.sync_active_view(ctx);
@@ -646,7 +1266,7 @@ impl Page for HomePage {
     }
 
     fn on_leave(&mut self, ctx: &mut PageContext<'_>) {
-        self.confirm_sign_out = false;
+        self.active_modal = HomeModal::None;
         self.search.on_leave(ctx);
         self.grid.detach();
     }
@@ -655,27 +1275,91 @@ impl Page for HomePage {
         self.size = size;
         let left = page_left_margin(size.width);
         let right_pad = 48.0;
-        let search_w = (size.width - left - right_pad).clamp(320.0, 760.0);
-        self.search.layout(left, 10.0, search_w, 48.0);
+        let avail_w = (size.width - left - right_pad).max(320.0);
 
-        if self.signed_in {
-            self.tab_subs_rect = Rect::new(left, PIVOT_ROW_Y, 176.0, PIVOT_ROW_H);
-            self.tab_history_rect = Rect::new(left + 192.0, PIVOT_ROW_Y, 272.0, PIVOT_ROW_H);
-            let btn_w =
-                (self.all_subs_btn.label.chars().count() as f32 * 9.0 + 44.0).clamp(172.0, 260.0);
-            self.all_subs_btn.set_rect(Rect::new(
-                size.width - right_pad - btn_w,
-                PIVOT_ROW_Y,
+        // Строка поиска + опциональный баннер напоминания об истечении cookies справа.
+        if self.cookie_expiry_warn_days.is_some() && avail_w >= 660.0 {
+            let warn_w = (avail_w * 0.44).clamp(320.0, 480.0);
+            let search_w = (avail_w - warn_w - 16.0).clamp(280.0, 680.0);
+            self.search.layout(left, 10.0, search_w, 48.0);
+            let warn_x = size.width - right_pad - warn_w;
+            self.expiry_banner_rect = Rect::new(warn_x, 10.0, warn_w, 48.0);
+            let btn_w = 136.0;
+            self.expiry_update_btn.set_rect(Rect::new(
+                self.expiry_banner_rect.right() - btn_w - 6.0,
+                15.0,
                 btn_w,
-                40.0,
+                38.0,
             ));
         } else {
-            self.tab_subs_rect = Rect::default();
-            self.tab_history_rect = Rect::default();
+            let search_w = avail_w.clamp(320.0, 760.0);
+            self.search.layout(left, 10.0, search_w, 48.0);
+            self.expiry_banner_rect = Rect::default();
+            self.expiry_update_btn.set_rect(Rect::default());
+        }
+
+        // Вкладки (pivot) при входе через cookies или OAuth.
+        self.tab_rects.clear();
+        if self.has_tabs() {
+            let tabs = self.visible_tabs();
+            let right_reserve = if self.oauth_signed_in {
+                let btn_w = (self.all_subs_btn.label.chars().count() as f32 * 9.0 + 44.0)
+                    .clamp(160.0, 240.0);
+                self.all_subs_btn.set_rect(Rect::new(
+                    size.width - right_pad - btn_w,
+                    PIVOT_ROW_Y,
+                    btn_w,
+                    40.0,
+                ));
+                btn_w + 16.0
+            } else {
+                self.all_subs_btn.set_rect(Rect::default());
+                150.0
+            };
+
+            let tabs_avail = (avail_w - right_reserve).max(240.0);
+            let gap = 16.0;
+            let raw_widths: Vec<f32> = tabs
+                .iter()
+                .map(|&t| {
+                    let lbl = self.tab_label(t);
+                    (lbl.chars().count() as f32 * 9.4 + 20.0).clamp(84.0, 260.0)
+                })
+                .collect();
+            let total_raw: f32 =
+                raw_widths.iter().sum::<f32>() + gap * tabs.len().saturating_sub(1) as f32;
+            let scale = if total_raw > tabs_avail {
+                (tabs_avail / total_raw).max(0.55)
+            } else {
+                1.0
+            };
+            let mut tx = left;
+            for (tab, rw) in tabs.into_iter().zip(raw_widths) {
+                let w = rw * scale;
+                self.tab_rects
+                    .push((tab, Rect::new(tx, PIVOT_ROW_Y, w, PIVOT_ROW_H)));
+                tx += w + gap * scale;
+            }
+        } else {
             self.all_subs_btn.set_rect(Rect::default());
         }
 
-        let body_top = if self.signed_in { 122.0 } else { 114.0 };
+        // Индикатор / кнопка повтора подгрузки справа в полосе вкладок.
+        let more_right = if self.oauth_signed_in && !self.all_subs_btn.rect.is_empty() {
+            self.all_subs_btn.rect.x - 14.0
+        } else {
+            size.width - right_pad
+        };
+        self.more_ring
+            .set_rect(Rect::new(more_right - 28.0, PIVOT_ROW_Y + 6.0, 28.0, 28.0));
+        self.retry_more_btn.set_rect(Rect::new(
+            more_right - 136.0,
+            PIVOT_ROW_Y + 2.0,
+            136.0,
+            36.0,
+        ));
+
+        let body_top = if self.has_tabs() { 122.0 } else { 114.0 };
         let body_h = (size.height - body_top - 12.0).max(220.0);
 
         let cx = size.width * 0.5;
@@ -694,16 +1378,73 @@ impl Page for HomePage {
             self.grid.hide(ctx);
         }
 
-        // Диалог подтверждения выхода (Windows 8.1 MessageDialog — горизонтальная полоса по центру).
-        let band_h = 216.0;
-        let band_y = ((size.height - band_h) * 0.46).max(24.0);
-        self.dialog_band_rect = Rect::new(0.0, band_y, size.width, band_h);
-        let dlg_x = (size.width * 0.5 - 260.0).max(left);
-        let btn_y = band_y + 142.0;
-        self.confirm_sign_out_btn
-            .set_rect(Rect::new(dlg_x, btn_y, 168.0, 44.0));
-        self.cancel_sign_out_btn
-            .set_rect(Rect::new(dlg_x + 184.0, btn_y, 168.0, 44.0));
+        // Ненавязчивая полоса обновления внизу главной (4.1).
+        if self.show_update_banner() {
+            let bw = avail_w.min(760.0);
+            let bh = 52.0;
+            let bx = (size.width - right_pad - bw).max(left);
+            let by = (size.height - bh - 14.0).max(body_top);
+            self.update_banner_rect = Rect::new(bx, by, bw, bh);
+
+            let dismiss_w = 40.0;
+            let restart_w = 152.0;
+            let notes_w = 136.0;
+            let by_btn = by + 6.0;
+            let bh_btn = 40.0;
+            self.update_dismiss_btn.set_rect(Rect::new(
+                self.update_banner_rect.right() - dismiss_w - 6.0,
+                by_btn,
+                dismiss_w,
+                bh_btn,
+            ));
+            self.update_restart_btn.set_rect(Rect::new(
+                self.update_dismiss_btn.rect.x - restart_w - 8.0,
+                by_btn,
+                restart_w,
+                bh_btn,
+            ));
+            self.update_whats_new_btn.set_rect(Rect::new(
+                self.update_restart_btn.rect.x - notes_w - 8.0,
+                by_btn,
+                notes_w,
+                bh_btn,
+            ));
+        } else {
+            self.update_banner_rect = Rect::default();
+            self.update_whats_new_btn.set_rect(Rect::default());
+            self.update_restart_btn.set_rect(Rect::default());
+            self.update_dismiss_btn.set_rect(Rect::default());
+        }
+
+        // Диалог подтверждения выхода / «Что нового» (Windows 8.1 MessageDialog).
+        match self.active_modal {
+            HomeModal::WhatsNew => {
+                let band_h = (size.height * 0.62).clamp(280.0, 420.0);
+                let band_y = ((size.height - band_h) * 0.46).max(20.0);
+                self.dialog_band_rect = Rect::new(0.0, band_y, size.width, band_h);
+                let dlg_x = (size.width * 0.5 - 320.0).max(left);
+                let btn_y = self.dialog_band_rect.bottom() - 62.0;
+                self.whats_new_restart_btn
+                    .set_rect(Rect::new(dlg_x, btn_y, 176.0, 44.0));
+                self.whats_new_close_btn
+                    .set_rect(Rect::new(dlg_x + 192.0, btn_y, 152.0, 44.0));
+                self.confirm_sign_out_btn.set_rect(Rect::default());
+                self.cancel_sign_out_btn.set_rect(Rect::default());
+            }
+            HomeModal::SignOutOAuth | HomeModal::ForgetCookies | HomeModal::None => {
+                let band_h = 216.0;
+                let band_y = ((size.height - band_h) * 0.46).max(24.0);
+                self.dialog_band_rect = Rect::new(0.0, band_y, size.width, band_h);
+                let dlg_x = (size.width * 0.5 - 260.0).max(left);
+                let btn_y = band_y + 142.0;
+                self.confirm_sign_out_btn
+                    .set_rect(Rect::new(dlg_x, btn_y, 168.0, 44.0));
+                self.cancel_sign_out_btn
+                    .set_rect(Rect::new(dlg_x + 184.0, btn_y, 168.0, 44.0));
+                self.whats_new_restart_btn.set_rect(Rect::default());
+                self.whats_new_close_btn.set_rect(Rect::default());
+            }
+        }
     }
 
     fn render(&mut self, ctx: &mut RenderContext<'_>) {
@@ -713,28 +1454,39 @@ impl Page for HomePage {
 
         self.search.render_bar(ctx);
 
-        if self.signed_in {
-            // Вкладки «Подписки» и «Недавно просмотренные» + кнопка «Все подписки ›».
-            let subs_label =
-                if matches!(self.sub_state, SubFeedState::Ready) && !self.sub_videos.is_empty() {
-                    format!("{} ({})", self.section_subs_heading, self.sub_videos.len())
+        // Напоминание об истечении cookies за 7 дней (3.1).
+        if let Some(days) = self.cookie_expiry_warn_days {
+            if !self.expiry_banner_rect.is_empty() {
+                let r = self.expiry_banner_rect;
+                ctx.fill_rect(r, theme.warning_bg.with_alpha(0.28));
+                ctx.fill_rect(Rect::new(r.x, r.y, 4.0, r.height), theme.warning_bg);
+                ctx.stroke_rect(r, theme.warning_bg, 1.0);
+                let msg = if days == 0 {
+                    self.str_cookies_expiring_today.clone()
                 } else {
-                    self.section_subs_heading.clone()
+                    format!(
+                        "{} {} {}",
+                        self.str_cookies_expiring_prefix,
+                        days,
+                        self.str_cookies_expiring_days_suffix
+                    )
                 };
-            let hist_label = if self.recent_cards.is_empty() {
-                self.section_recent_heading.clone()
-            } else {
-                format!(
-                    "{} ({})",
-                    self.section_recent_heading,
-                    self.recent_cards.len()
-                )
-            };
+                let tw = (self.expiry_update_btn.rect.x - r.x - 20.0).max(100.0);
+                ctx.draw_text(
+                    &msg,
+                    Rect::new(r.x + 14.0, r.y + 8.0, tw, 34.0),
+                    TextStyle::Small,
+                    theme.text_primary,
+                    TextAlign::Leading,
+                    true,
+                );
+                self.expiry_update_btn.render(ctx);
+            }
+        }
 
-            for (tab, rect, label) in [
-                (HomeTab::Subscriptions, self.tab_subs_rect, &subs_label),
-                (HomeTab::History, self.tab_history_rect, &hist_label),
-            ] {
+        if self.has_tabs() {
+            for &(tab, rect) in &self.tab_rects {
+                let label = self.tab_label(tab);
                 let active = self.active_tab == tab;
                 let hovered = self.hovered_tab == Some(tab);
                 if hovered && !active {
@@ -748,7 +1500,7 @@ impl Page for HomePage {
                     theme.text_secondary
                 };
                 ctx.draw_text(
-                    label,
+                    &label,
                     Rect::new(rect.x, rect.y + 6.0, rect.width, 32.0),
                     TextStyle::Subheading,
                     color,
@@ -763,12 +1515,41 @@ impl Page for HomePage {
                 }
             }
 
-            self.all_subs_btn.render(ctx);
+            if self.oauth_signed_in && !self.all_subs_btn.rect.is_empty() {
+                self.all_subs_btn.render(ctx);
+            }
+
+            // Индикатор подгрузки следующей страницы для активной вкладки cookies.
+            if let Some(kind) = self.active_cookie_kind() {
+                let cf = &self.cookie_feeds[kind.idx()];
+                match cf.feed.status() {
+                    FeedStatus::LoadingMore => {
+                        self.more_ring.render(ctx);
+                        ctx.draw_text(
+                            &self.loading_more_label,
+                            Rect::new(
+                                self.more_ring.rect.x - 130.0,
+                                PIVOT_ROW_Y + 10.0,
+                                122.0,
+                                22.0,
+                            ),
+                            TextStyle::Small,
+                            theme.text_secondary,
+                            TextAlign::Trailing,
+                            false,
+                        );
+                    }
+                    FeedStatus::FailedMore(_) => {
+                        self.retry_more_btn.render(ctx);
+                    }
+                    _ => {}
+                }
+            }
 
             ctx.fill_rect(
                 Rect::new(
                     left,
-                    self.tab_subs_rect.bottom(),
+                    PIVOT_ROW_Y + PIVOT_ROW_H,
                     (self.size.width - left - right_pad).max(120.0),
                     1.0,
                 ),
@@ -776,7 +1557,30 @@ impl Page for HomePage {
             );
 
             // Контент активной вкладки (сетка рисуется в retained-слое `page_content_visual`).
-            if self.active_tab == HomeTab::Subscriptions {
+            if let Some(kind) = self.active_cookie_kind() {
+                let cf = &self.cookie_feeds[kind.idx()];
+                match cf.feed.status() {
+                    FeedStatus::Idle | FeedStatus::LoadingFirst => {
+                        self.loading_ring.render(ctx);
+                        let ly = self.loading_ring.rect.bottom() + 14.0;
+                        ctx.draw_text(
+                            &self.loading_label,
+                            Rect::new(40.0, ly, (self.size.width - 80.0).max(160.0), 26.0),
+                            TextStyle::Body,
+                            theme.text_secondary,
+                            TextAlign::Center,
+                            false,
+                        );
+                    }
+                    FeedStatus::Empty | FeedStatus::FailedFirst(_) => {
+                        self.status_view.render(ctx);
+                    }
+                    _ if cf.videos.is_empty() => {
+                        self.status_view.render(ctx);
+                    }
+                    _ => {}
+                }
+            } else if self.oauth_signed_in && self.active_tab == HomeTab::Subscriptions {
                 match &self.sub_state {
                     SubFeedState::Idle | SubFeedState::Loading { .. } => {
                         self.loading_ring.render(ctx);
@@ -825,7 +1629,10 @@ impl Page for HomePage {
         }
 
         // Подсказка с исходным названием YouTube при наведении на плитку с заменой DeArrow.
-        if self.show_grid() && !self.confirm_sign_out && !self.search.is_dropdown_open() {
+        if self.show_grid()
+            && self.active_modal == HomeModal::None
+            && !self.search.is_dropdown_open()
+        {
             if let Some(idx) = self.grid.hovered_index() {
                 if let Some(orig) = dearrow_ui::original_title_if_replaced(
                     self.active_cards(),
@@ -845,11 +1652,34 @@ impl Page for HomePage {
             }
         }
 
+        // Ненавязчивая полоса обновления клиента внизу главной (4.1).
+        if self.show_update_banner() {
+            if let Some(rel) = &self.update_ready {
+                let r = self.update_banner_rect;
+                ctx.fill_rect(r, theme.surface.with_alpha(0.97));
+                ctx.fill_rect(Rect::new(r.x, r.y, 4.0, r.height), theme.accent);
+                ctx.stroke_rect(r, theme.accent, 1.5);
+                let text = format!("{} {}", self.str_update_available_prefix, rel.version);
+                let text_w = (self.update_whats_new_btn.rect.x - r.x - 24.0).max(120.0);
+                ctx.draw_text(
+                    &text,
+                    Rect::new(r.x + 16.0, r.y + 15.0, text_w, 24.0),
+                    TextStyle::BodyStrong,
+                    theme.text_primary,
+                    TextAlign::Leading,
+                    false,
+                );
+                self.update_whats_new_btn.render(ctx);
+                self.update_restart_btn.render(ctx);
+                self.update_dismiss_btn.render(ctx);
+            }
+        }
+
         // Подсказки поиска рисуются поверх секции и retained-сетки плиток.
         self.search.render_dropdown(ctx);
 
-        // Диалог подтверждения выхода поверх всего (перекрывает и сетку, и поиск).
-        if self.confirm_sign_out {
+        // Модальные оверлеи поверх всего (выход OAuth / забыть cookies / «Что нового»).
+        if self.active_modal != HomeModal::None {
             ctx.fill_rect(
                 Rect::new(0.0, 0.0, self.size.width, self.size.height),
                 Color::from_rgba_u8(0, 0, 0, 175),
@@ -869,75 +1699,203 @@ impl Page for HomePage {
                 theme.accent,
             );
 
-            let dlg_x = self.confirm_sign_out_btn.rect.x;
-            let dlg_w = (self.size.width - dlg_x - right_pad).clamp(320.0, 620.0);
-            ctx.draw_text(
-                &self.sign_out_title,
-                Rect::new(dlg_x, self.dialog_band_rect.y + 24.0, dlg_w, 38.0),
-                TextStyle::SectionTitle,
-                theme.text_primary,
-                TextAlign::Leading,
-                false,
-            );
-            ctx.draw_text(
-                &self.sign_out_message,
-                Rect::new(dlg_x, self.dialog_band_rect.y + 72.0, dlg_w, 54.0),
-                TextStyle::Body,
-                theme.text_secondary,
-                TextAlign::Leading,
-                true,
-            );
-            self.confirm_sign_out_btn.render(ctx);
-            self.cancel_sign_out_btn.render(ctx);
+            match self.active_modal {
+                HomeModal::WhatsNew => {
+                    let dlg_x = self.whats_new_restart_btn.rect.x;
+                    let dlg_w = (self.size.width - dlg_x - right_pad).clamp(360.0, 680.0);
+                    let ver = self
+                        .update_ready
+                        .as_ref()
+                        .map(|r| r.version.as_str())
+                        .unwrap_or("");
+                    let heading = format!("{} {ver}", self.str_update_whats_new_title_prefix);
+                    ctx.draw_text(
+                        &heading,
+                        Rect::new(dlg_x, self.dialog_band_rect.y + 22.0, dlg_w, 38.0),
+                        TextStyle::SectionTitle,
+                        theme.text_primary,
+                        TextAlign::Leading,
+                        false,
+                    );
+                    let notes_plain = self
+                        .update_ready
+                        .as_ref()
+                        .map(|r| format_release_notes_plain(&r.notes))
+                        .unwrap_or_default();
+                    let body = if notes_plain.is_empty() {
+                        self.str_update_notes_empty.as_str()
+                    } else {
+                        notes_plain.as_str()
+                    };
+                    let notes_box = Rect::new(
+                        dlg_x,
+                        self.dialog_band_rect.y + 68.0,
+                        dlg_w,
+                        (self.whats_new_restart_btn.rect.y - (self.dialog_band_rect.y + 82.0))
+                            .max(80.0),
+                    );
+                    ctx.push_clip(notes_box);
+                    ctx.draw_text(
+                        body,
+                        Rect::new(
+                            notes_box.x,
+                            notes_box.y - self.whats_new_scroll_y,
+                            notes_box.width,
+                            2400.0,
+                        ),
+                        TextStyle::Body,
+                        theme.text_secondary,
+                        TextAlign::Leading,
+                        true,
+                    );
+                    ctx.pop_clip();
+                    self.whats_new_restart_btn.render(ctx);
+                    self.whats_new_close_btn.render(ctx);
+                }
+                HomeModal::SignOutOAuth | HomeModal::ForgetCookies => {
+                    let dlg_x = self.confirm_sign_out_btn.rect.x;
+                    let dlg_w = (self.size.width - dlg_x - right_pad).clamp(320.0, 620.0);
+                    let (t, m) = if self.active_modal == HomeModal::ForgetCookies {
+                        (&self.forget_cookies_title, &self.forget_cookies_message)
+                    } else {
+                        (&self.sign_out_title, &self.sign_out_message)
+                    };
+                    ctx.draw_text(
+                        t,
+                        Rect::new(dlg_x, self.dialog_band_rect.y + 24.0, dlg_w, 38.0),
+                        TextStyle::SectionTitle,
+                        theme.text_primary,
+                        TextAlign::Leading,
+                        false,
+                    );
+                    ctx.draw_text(
+                        m,
+                        Rect::new(dlg_x, self.dialog_band_rect.y + 72.0, dlg_w, 54.0),
+                        TextStyle::Body,
+                        theme.text_secondary,
+                        TextAlign::Leading,
+                        true,
+                    );
+                    self.confirm_sign_out_btn.render(ctx);
+                    self.cancel_sign_out_btn.render(ctx);
+                }
+                HomeModal::None => {}
+            }
         }
     }
 
     fn on_input(&mut self, ctx: &mut PageContext<'_>, ev: &InputEvent) -> bool {
-        // 1. Модальный оверлей подтверждения выхода перехватывает весь ввод.
-        if self.confirm_sign_out {
-            let busy = self.sign_out_ticket.is_some();
-            if let InputEvent::KeyDown {
-                key: Key::Escape,
-                repeat: false,
-                ..
-            } = ev
-            {
-                if !busy {
-                    self.confirm_sign_out = false;
+        // 1. Модальный оверлей перехватывает весь ввод.
+        match self.active_modal {
+            HomeModal::WhatsNew => {
+                if let InputEvent::KeyDown {
+                    key: Key::Escape,
+                    repeat: false,
+                    ..
+                } = ev
+                {
+                    if !self.update_applying {
+                        self.active_modal = HomeModal::None;
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.request_redraw();
+                    }
+                    return true;
+                }
+                if let InputEvent::MouseWheel { delta_y, .. } = ev {
+                    self.whats_new_scroll_y =
+                        (self.whats_new_scroll_y - delta_y * 44.0).clamp(0.0, 1200.0);
                     ctx.request_redraw();
+                    return true;
+                }
+                let (d1, c_restart) = self.whats_new_restart_btn.on_input(ev);
+                let (d2, c_close) = self.whats_new_close_btn.on_input(ev);
+                if d1 || d2 {
+                    ctx.request_redraw();
+                }
+                if c_restart {
+                    self.trigger_apply_update(ctx);
+                    return true;
+                }
+                if c_close && !self.update_applying {
+                    self.active_modal = HomeModal::None;
+                    let sz = self.size;
+                    self.layout(ctx, sz);
+                    ctx.request_redraw();
+                    return true;
+                }
+                if let InputEvent::PointerUp {
+                    pos,
+                    button: PointerButton::Primary,
+                    ..
+                } = ev
+                {
+                    if !self.update_applying && !self.dialog_band_rect.contains(*pos) {
+                        self.active_modal = HomeModal::None;
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.request_redraw();
+                    }
                 }
                 return true;
             }
-            let (d1, c_confirm) = self.confirm_sign_out_btn.on_input(ev);
-            let (d2, c_cancel) = self.cancel_sign_out_btn.on_input(ev);
-            if d1 || d2 {
-                ctx.request_redraw();
-            }
-            if c_confirm && !busy {
-                self.confirm_sign_out_btn.enabled = false;
-                self.cancel_sign_out_btn.enabled = false;
-                let ticket = services::request(ctx, DataRequest::SignOut);
-                self.sign_out_ticket = Some(ticket);
-                ctx.request_redraw();
-                return true;
-            }
-            if c_cancel && !busy {
-                self.confirm_sign_out = false;
-                ctx.request_redraw();
-                return true;
-            }
-            if let InputEvent::PointerUp {
-                pos,
-                button: PointerButton::Primary,
-                ..
-            } = ev
-            {
-                if !busy && !self.dialog_band_rect.contains(*pos) {
-                    self.confirm_sign_out = false;
+            HomeModal::SignOutOAuth | HomeModal::ForgetCookies => {
+                let busy = self.sign_out_ticket.is_some() || self.forgetting_cookies;
+                if let InputEvent::KeyDown {
+                    key: Key::Escape,
+                    repeat: false,
+                    ..
+                } = ev
+                {
+                    if !busy {
+                        self.active_modal = HomeModal::None;
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.request_redraw();
+                    }
+                    return true;
+                }
+                let (d1, c_confirm) = self.confirm_sign_out_btn.on_input(ev);
+                let (d2, c_cancel) = self.cancel_sign_out_btn.on_input(ev);
+                if d1 || d2 {
                     ctx.request_redraw();
                 }
+                if c_confirm && !busy {
+                    self.confirm_sign_out_btn.enabled = false;
+                    self.cancel_sign_out_btn.enabled = false;
+                    if self.active_modal == HomeModal::ForgetCookies {
+                        self.forgetting_cookies = true;
+                        services::forget_cookies_async(ctx);
+                    } else {
+                        let ticket = services::request(ctx, DataRequest::SignOut);
+                        self.sign_out_ticket = Some(ticket);
+                    }
+                    ctx.request_redraw();
+                    return true;
+                }
+                if c_cancel && !busy {
+                    self.active_modal = HomeModal::None;
+                    let sz = self.size;
+                    self.layout(ctx, sz);
+                    ctx.request_redraw();
+                    return true;
+                }
+                if let InputEvent::PointerUp {
+                    pos,
+                    button: PointerButton::Primary,
+                    ..
+                } = ev
+                {
+                    if !busy && !self.dialog_band_rect.contains(*pos) {
+                        self.active_modal = HomeModal::None;
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.request_redraw();
+                    }
+                }
+                return true;
             }
-            return true;
+            HomeModal::None => {}
         }
 
         // 2. Поиск и выпадающие подсказки.
@@ -950,26 +1908,87 @@ impl Page for HomePage {
             return true;
         }
 
-        // 3. Вкладки и кнопка «Все подписки ›» (при входе).
-        if self.signed_in {
-            let (btn_dirty, btn_clicked) = self.all_subs_btn.on_input(ev);
-            if btn_dirty {
+        // 3. Полоса обновления внизу главной (4.1) — перехватывает клики внутри себя.
+        if self.show_update_banner() {
+            let (d1, c_notes) = self.update_whats_new_btn.on_input(ev);
+            let (d2, c_restart) = self.update_restart_btn.on_input(ev);
+            let (d3, c_dismiss) = self.update_dismiss_btn.on_input(ev);
+            if d1 || d2 || d3 {
                 ctx.request_redraw();
             }
-            if btn_clicked {
-                self.open_all_subscriptions(ctx);
+            if c_notes {
+                self.active_modal = HomeModal::WhatsNew;
+                self.whats_new_scroll_y = 0.0;
+                let sz = self.size;
+                self.layout(ctx, sz);
+                ctx.request_redraw();
                 return true;
+            }
+            if c_restart {
+                self.trigger_apply_update(ctx);
+                return true;
+            }
+            if c_dismiss {
+                self.update_banner_dismissed = true;
+                let sz = self.size;
+                self.layout(ctx, sz);
+                ctx.request_redraw();
+                return true;
+            }
+            if let InputEvent::PointerDown { pos, .. } | InputEvent::PointerUp { pos, .. } = ev {
+                if self.update_banner_rect.contains(*pos) {
+                    return true;
+                }
+            }
+        }
+
+        // 4. Кнопка «Обновить вход» в баннере истечения cookies (3.1).
+        if self.cookie_expiry_warn_days.is_some() && !self.expiry_update_btn.rect.is_empty() {
+            let (d, clicked) = self.expiry_update_btn.on_input(ev);
+            if d {
+                ctx.request_redraw();
+            }
+            if clicked {
+                self.open_cookies_login(ctx);
+                return true;
+            }
+        }
+
+        // 5. Вкладки, кнопка «Все подписки ›» и кнопка повтора подгрузки.
+        if self.has_tabs() {
+            if self.oauth_signed_in && !self.all_subs_btn.rect.is_empty() {
+                let (btn_dirty, btn_clicked) = self.all_subs_btn.on_input(ev);
+                if btn_dirty {
+                    ctx.request_redraw();
+                }
+                if btn_clicked {
+                    self.open_all_subscriptions(ctx);
+                    return true;
+                }
+            }
+            if let Some(kind) = self.active_cookie_kind() {
+                if matches!(
+                    self.cookie_feeds[kind.idx()].feed.status(),
+                    FeedStatus::FailedMore(_)
+                ) {
+                    let (d, clicked) = self.retry_more_btn.on_input(ev);
+                    if d {
+                        ctx.request_redraw();
+                    }
+                    if clicked {
+                        self.trigger_cookie_load_more(ctx);
+                        return true;
+                    }
+                }
             }
 
             match ev {
                 InputEvent::PointerMove { pos, .. } => {
-                    let hit = if self.tab_subs_rect.contains(*pos) {
-                        Some(HomeTab::Subscriptions)
-                    } else if self.tab_history_rect.contains(*pos) {
-                        Some(HomeTab::History)
-                    } else {
-                        None
-                    };
+                    let hit = self
+                        .tab_rects
+                        .iter()
+                        .find(|(_, r)| r.contains(*pos))
+                        .map(|(t, _)| *t);
                     if hit != self.hovered_tab {
                         self.hovered_tab = hit;
                         ctx.request_redraw();
@@ -980,12 +1999,8 @@ impl Page for HomePage {
                     button: PointerButton::Primary,
                     ..
                 } => {
-                    if self.tab_subs_rect.contains(*pos) {
-                        self.switch_tab(ctx, HomeTab::Subscriptions);
-                        return true;
-                    }
-                    if self.tab_history_rect.contains(*pos) {
-                        self.switch_tab(ctx, HomeTab::History);
+                    if let Some(&(tab, _)) = self.tab_rects.iter().find(|(_, r)| r.contains(*pos)) {
+                        self.switch_tab(ctx, tab);
                         return true;
                     }
                 }
@@ -993,9 +2008,32 @@ impl Page for HomePage {
             }
         }
 
-        // 4. Состояние ошибки или пустого экрана.
+        // 6. Состояние ошибки или пустого экрана.
         if !self.show_grid() {
-            if self.signed_in
+            if let Some(kind) = self.active_cookie_kind() {
+                let cf = &self.cookie_feeds[kind.idx()];
+                if matches!(
+                    cf.feed.status(),
+                    FeedStatus::Idle | FeedStatus::LoadingFirst
+                ) {
+                    return false;
+                }
+                let needs_relogin = cf.needs_relogin;
+                let (dirty, clicked) = self.status_view.on_input(ev);
+                if dirty {
+                    ctx.request_redraw();
+                }
+                if clicked {
+                    if needs_relogin {
+                        self.open_cookies_login(ctx);
+                    } else {
+                        self.start_cookie_feed_load(ctx, kind);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            if self.oauth_signed_in
                 && self.active_tab == HomeTab::Subscriptions
                 && matches!(
                     self.sub_state,
@@ -1009,7 +2047,7 @@ impl Page for HomePage {
                 ctx.request_redraw();
             }
             if clicked {
-                if self.signed_in && self.active_tab == HomeTab::Subscriptions {
+                if self.oauth_signed_in && self.active_tab == HomeTab::Subscriptions {
                     match self.sub_state {
                         SubFeedState::Error { needs_relogin, .. } => {
                             if needs_relogin {
@@ -1035,7 +2073,7 @@ impl Page for HomePage {
             return false;
         }
 
-        // 5. Горизонтальная сетка плиток (подписки или история).
+        // 7. Горизонтальная сетка плиток.
         let prev_hov = self.last_hovered_tile;
         let (grid_handled, grid_ev) = self.grid.on_input(ctx, ev);
         let new_hov = self.grid.hovered_index();
@@ -1074,7 +2112,10 @@ impl Page for HomePage {
                 }
                 return true;
             }
-            TileGridEvent::LoadMore | TileGridEvent::None => {}
+            TileGridEvent::LoadMore => {
+                self.trigger_cookie_load_more(ctx);
+            }
+            TileGridEvent::None => {}
         }
         grid_handled
     }
@@ -1104,6 +2145,13 @@ impl Page for HomePage {
                             t.title = ready.title.clone();
                         }
                     }
+                    for cf in &mut self.cookie_feeds {
+                        for t in &mut cf.tiles {
+                            if t.id == ready.video_id {
+                                t.title = ready.title.clone();
+                            }
+                        }
+                    }
                     if self.show_grid() {
                         dearrow_ui::apply_to_grid(ctx, &mut self.grid, ready);
                     }
@@ -1118,18 +2166,78 @@ impl Page for HomePage {
                     return;
                 }
 
-                // Ответ на выход из аккаунта.
+                // Самообновление клиента (4.1): при `Failed` и `UpToDate` молчим.
+                if let Some(upd) = other.downcast_ref::<AppUpdateReply>() {
+                    if let AppUpdateReply::Ready(rel) = upd {
+                        self.update_ready = Some(rel.clone());
+                        self.update_banner_dismissed = false;
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.request_redraw();
+                    }
+                    return;
+                }
+
+                if let Some(AppUpdateApplyReply(res)) = other.downcast_ref::<AppUpdateApplyReply>()
+                {
+                    match res {
+                        Ok(_) => {
+                            ctx.request_exit();
+                        }
+                        Err(_) => {
+                            self.update_applying = false;
+                            let lbl = ctx.strings().update_restart_button;
+                            self.update_restart_btn.enabled = true;
+                            self.update_restart_btn.set_label(lbl);
+                            self.whats_new_restart_btn.enabled = true;
+                            self.whats_new_restart_btn.set_label(lbl);
+                            ctx.show_toast(ctx.strings().update_apply_failed.to_string());
+                            ctx.request_redraw();
+                        }
+                    }
+                    return;
+                }
+
+                // Ответ на «Забыть вход через браузер» (3.1).
+                if let Some(ForgetCookiesReply(res)) = other.downcast_ref::<ForgetCookiesReply>() {
+                    self.forgetting_cookies = false;
+                    self.active_modal = HomeModal::None;
+                    self.confirm_sign_out_btn.enabled = true;
+                    self.cancel_sign_out_btn.enabled = true;
+                    if res.is_ok() {
+                        self.cookies_signed_in = false;
+                        self.clear_cookie_feeds_ui();
+                        self.active_tab = if self.oauth_signed_in {
+                            HomeTab::Subscriptions
+                        } else {
+                            HomeTab::LocalHistory
+                        };
+                        if self.oauth_signed_in && matches!(self.sub_state, SubFeedState::Idle) {
+                            self.start_subscriptions_load(ctx, false);
+                        }
+                        self.sync_active_view(ctx);
+                        let sz = self.size;
+                        self.layout(ctx, sz);
+                        ctx.show_toast(ctx.strings().cookies_forgotten_toast.to_string());
+                        ctx.request_redraw();
+                    }
+                    return;
+                }
+
+                // Ответ на выход из аккаунта OAuth.
                 if let Some(ticket) = self.sign_out_ticket {
                     if let Some(reply) = services::take_reply(&other, ticket) {
                         self.sign_out_ticket = None;
-                        self.confirm_sign_out = false;
+                        self.active_modal = HomeModal::None;
                         self.confirm_sign_out_btn.enabled = true;
                         self.cancel_sign_out_btn.enabled = true;
                         match reply {
                             Ok(DataResult::SignedOut) => {
-                                self.signed_in = false;
+                                self.oauth_signed_in = false;
                                 self.clear_subscriptions_ui();
-                                self.active_tab = HomeTab::History;
+                                if !self.cookies_signed_in {
+                                    self.active_tab = HomeTab::LocalHistory;
+                                }
                                 self.sync_active_view(ctx);
                                 let sz = self.size;
                                 self.layout(ctx, sz);
@@ -1147,7 +2255,100 @@ impl Page for HomePage {
                     }
                 }
 
-                // Ответ на загрузку ленты подписок.
+                // Ответы лент cookies (3.1): `FEwhat_to_watch`, `FEsubscriptions`, `FEhistory`, `WL`, `CookieMore`.
+                for kind in CookieFeedKind::ALL {
+                    let Some(ticket) = self.cookie_feeds[kind.idx()].feed.pending() else {
+                        continue;
+                    };
+                    let Some(reply) = services::take_reply(&other, ticket) else {
+                        continue;
+                    };
+                    let is_active = self.active_cookie_kind() == Some(kind);
+                    let was_first =
+                        *self.cookie_feeds[kind.idx()].feed.status() == FeedStatus::LoadingFirst;
+                    match reply {
+                        Ok(DataResult::Feed(page)) => {
+                            let cf = &mut self.cookie_feeds[kind.idx()];
+                            cf.needs_relogin = false;
+                            if let Some(range) = cf.feed.apply(ticket, page) {
+                                let s = ctx.strings();
+                                let slice = &cf.feed.items()[range];
+                                let new_tiles = services::video_tiles(slice, s.live_badge);
+                                for item in slice {
+                                    if let Item::Video(v) = item {
+                                        cf.videos.push(v.clone());
+                                    }
+                                }
+                                cf.tiles.extend(new_tiles.clone());
+                                if is_active {
+                                    let has_more = cf.feed.next_token().is_some();
+                                    if was_first {
+                                        self.sync_active_view(ctx);
+                                    } else {
+                                        self.grid.append_items(new_tiles, has_more);
+                                        self.last_dearrow_range = 0..0;
+                                        self.more_ring.set_active(false);
+                                    }
+                                }
+                            }
+                            if is_active {
+                                self.loading_ring.set_active(false);
+                                self.more_ring.set_active(false);
+                                let sz = self.size;
+                                self.layout(ctx, sz);
+                                ctx.request_redraw();
+                            }
+                        }
+                        Ok(DataResult::Playlist(pl)) => {
+                            let cf = &mut self.cookie_feeds[kind.idx()];
+                            cf.needs_relogin = false;
+                            if let Some(range) = cf.feed.apply(ticket, pl.items) {
+                                let s = ctx.strings();
+                                let slice = &cf.feed.items()[range];
+                                let new_tiles = services::video_tiles(slice, s.live_badge);
+                                for item in slice {
+                                    if let Item::Video(v) = item {
+                                        cf.videos.push(v.clone());
+                                    }
+                                }
+                                cf.tiles.extend(new_tiles);
+                            }
+                            if is_active {
+                                self.loading_ring.set_active(false);
+                                self.more_ring.set_active(false);
+                                self.sync_active_view(ctx);
+                                let sz = self.size;
+                                self.layout(ctx, sz);
+                                ctx.request_redraw();
+                            }
+                        }
+                        Err(e) => {
+                            platform::logging::warn(&format!(
+                                "cookie feed {:?} failed: {}",
+                                kind, e.detail
+                            ));
+                            let cf = &mut self.cookie_feeds[kind.idx()];
+                            cf.needs_relogin = e.needs_relogin;
+                            if cf.feed.fail(ticket, e.l10n_key) {
+                                cf.failed_more_text =
+                                    ctx.strings().error_text(e.l10n_key).to_string();
+                            }
+                            if is_active {
+                                self.loading_ring.set_active(false);
+                                self.more_ring.set_active(false);
+                                self.grid.set_loading_more(false);
+                                self.sync_active_view(ctx);
+                                let sz = self.size;
+                                self.layout(ctx, sz);
+                                ctx.request_redraw();
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+
+                // Ответ на загрузку ленты подписок OAuth.
                 if let SubFeedState::Loading { ticket } = self.sub_state {
                     if let Some(reply) = services::take_reply(&other, ticket) {
                         match reply {
@@ -1192,17 +2393,27 @@ impl Page for HomePage {
             ctx.request_redraw();
             anim = true;
         }
+        if self.more_ring.tick(dt_sec, reduced) {
+            ctx.request_redraw();
+            anim = true;
+        }
         if self.show_grid() {
             let (grid_anim, grid_ev) = self.grid.tick(ctx, dt_sec);
-            if let TileGridEvent::LongPressed(idx) = grid_ev {
-                if let Some(orig) = dearrow_ui::original_title_if_replaced(
-                    self.active_cards(),
-                    self.grid.items(),
-                    idx,
-                ) {
-                    let orig_owned = orig.to_string();
-                    dearrow_ui::show_original_toast(ctx, &orig_owned);
+            match grid_ev {
+                TileGridEvent::LongPressed(idx) => {
+                    if let Some(orig) = dearrow_ui::original_title_if_replaced(
+                        self.active_cards(),
+                        self.grid.items(),
+                        idx,
+                    ) {
+                        let orig_owned = orig.to_string();
+                        dearrow_ui::show_original_toast(ctx, &orig_owned);
+                    }
                 }
+                TileGridEvent::LoadMore => {
+                    self.trigger_cookie_load_more(ctx);
+                }
+                TileGridEvent::Clicked(_) | TileGridEvent::None => {}
             }
             if !grid_anim {
                 self.maybe_request_visible_dearrow(ctx);
@@ -1219,9 +2430,24 @@ impl Page for HomePage {
     fn command_bar_actions(&self, ctx: &PageContext<'_>) -> Vec<CommandAction> {
         let s = ctx.strings();
         let mut actions = Vec::new();
+        if self.cookies_signed_in || self.oauth_signed_in {
+            actions.push(CommandAction::new(CMD_REFRESH_SUBS, "↻", s.subs_refresh));
+        }
+        if self.cookies_signed_in {
+            actions.push(CommandAction::new(
+                CMD_FORGET_COOKIES,
+                "✕",
+                s.cookies_forget_action,
+            ));
+        } else {
+            actions.push(CommandAction::new(
+                CMD_SIGN_IN_COOKIES,
+                "◎",
+                s.cookies_sign_in_button,
+            ));
+        }
         if let Some(sess) = account::session() {
             if sess.is_signed_in() {
-                actions.push(CommandAction::new(CMD_REFRESH_SUBS, "↻", s.subs_refresh));
                 actions.push(CommandAction::new(CMD_SIGN_OUT, "←", s.account_sign_out));
             } else {
                 actions.push(CommandAction::new(CMD_SIGN_IN, "→", s.account_sign_in));
@@ -1246,14 +2472,36 @@ impl Page for HomePage {
                 }
                 false
             }
+            CMD_SIGN_IN_COOKIES => {
+                self.open_cookies_login(ctx);
+                true
+            }
+            CMD_FORGET_COOKIES => {
+                if self.cookies_signed_in {
+                    self.search.on_leave(ctx);
+                    self.active_modal = HomeModal::ForgetCookies;
+                    self.forgetting_cookies = false;
+                    self.confirm_sign_out_btn
+                        .set_label(ctx.strings().cookies_forget_confirm);
+                    self.confirm_sign_out_btn.enabled = true;
+                    self.cancel_sign_out_btn.enabled = true;
+                    let sz = self.size;
+                    self.layout(ctx, sz);
+                    ctx.request_redraw();
+                    return true;
+                }
+                false
+            }
             CMD_SIGN_OUT => {
                 if account::session()
                     .map(|sess| sess.is_signed_in())
                     .unwrap_or(false)
                 {
                     self.search.on_leave(ctx);
-                    self.confirm_sign_out = true;
+                    self.active_modal = HomeModal::SignOutOAuth;
                     self.sign_out_ticket = None;
+                    self.confirm_sign_out_btn
+                        .set_label(ctx.strings().account_sign_out);
                     self.confirm_sign_out_btn.enabled = true;
                     self.cancel_sign_out_btn.enabled = true;
                     let sz = self.size;
@@ -1264,7 +2512,22 @@ impl Page for HomePage {
                 false
             }
             CMD_REFRESH_SUBS => {
-                if self.signed_in {
+                if let Some(kind) = self.active_cookie_kind() {
+                    self.start_cookie_feed_load(ctx, kind);
+                    self.sync_active_view(ctx);
+                    let sz = self.size;
+                    self.layout(ctx, sz);
+                    return true;
+                }
+                if self.cookies_signed_in {
+                    self.active_tab = HomeTab::Recommended;
+                    self.start_cookie_feed_load(ctx, CookieFeedKind::Recommended);
+                    self.sync_active_view(ctx);
+                    let sz = self.size;
+                    self.layout(ctx, sz);
+                    return true;
+                }
+                if self.oauth_signed_in {
                     self.active_tab = HomeTab::Subscriptions;
                     self.start_subscriptions_load(ctx, true);
                     self.sync_active_view(ctx);
@@ -1288,5 +2551,29 @@ impl Page for HomePage {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_expiry_warns_within_7_days_only() {
+        let now = 1_800_000_000u64;
+        assert_eq!(cookie_expiry_warning_days(None, now), None);
+        assert_eq!(
+            cookie_expiry_warning_days(Some(now + 8 * 86_400), now),
+            None
+        );
+        assert_eq!(
+            cookie_expiry_warning_days(Some(now + 7 * 86_400), now),
+            Some(7)
+        );
+        assert_eq!(
+            cookie_expiry_warning_days(Some(now + 2 * 86_400 + 100), now),
+            Some(3)
+        );
+        assert_eq!(cookie_expiry_warning_days(Some(now), now), Some(0));
     }
 }
