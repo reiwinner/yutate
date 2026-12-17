@@ -125,6 +125,10 @@ pub struct PlayableStreams {
     pub video: Vec<StreamFormat>,
     pub audio: Vec<StreamFormat>,
     pub muxed: Vec<StreamFormat>,
+    /// Субтитры: ручные, автоматические на языке оригинала и переводы на языки интерфейса.
+    pub captions: Vec<crate::captions::CaptionTrack>,
+    /// Главы (пусто, если автор их не разметил).
+    pub chapters: Vec<crate::captions::Chapter>,
 }
 
 /// Вариант качества в меню плеера.
@@ -176,6 +180,12 @@ struct RawInfo {
     is_live: Option<bool>,
     #[serde(default)]
     formats: Vec<RawFormat>,
+    #[serde(default)]
+    subtitles: Option<crate::captions::RawSubs>,
+    #[serde(default)]
+    automatic_captions: Option<crate::captions::RawSubs>,
+    #[serde(default)]
+    chapters: Option<Vec<crate::captions::RawChapter>>,
 }
 
 #[derive(Deserialize)]
@@ -232,6 +242,12 @@ pub fn parse_ytdlp_json(json: &str) -> Result<PlayableStreams, String> {
         video: Vec::new(),
         audio: Vec::new(),
         muxed: Vec::new(),
+        captions: crate::captions::select_tracks(
+            info.subtitles.as_ref(),
+            info.automatic_captions.as_ref(),
+            &crate::captions::UI_LANGS,
+        ),
+        chapters: crate::captions::chapters_from_raw(info.chapters, info.duration.unwrap_or(0.0)),
     };
     for f in info.formats {
         // Только прямые https-ссылки: HLS/SABR/storyboard плеер не умеет (D-004).

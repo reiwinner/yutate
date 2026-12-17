@@ -14,6 +14,7 @@
 //! - `--cookies-test` — главная, «Смотреть позже» и история YouTube от имени аккаунта;
 //! - `--forget-cookies` — забыть cookies;
 //! - `--import-subscriptions <subscriptions.csv | .opml>` — подписки без входа (Google Takeout / OPML);
+//! - `--captions-test [id видео]` — субтитры и главы: дорожки, загрузка оригинала и русской, первые реплики;
 //! - `--comments-test [id видео]` — комментарии: первая страница, сортировка «новые», ответы, подгрузка.
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
@@ -58,6 +59,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "import-subscriptions"
     } else if pos("--comments-test").is_some() {
         "comments-test"
+    } else if pos("--captions-test").is_some() {
+        "captions-test"
     } else {
         return None;
     };
@@ -98,6 +101,10 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "logout" => run_logout(app_version),
         "import-cookies" => run_import_cookies(value("--import-cookies")),
         "import-subscriptions" => run_import_subscriptions(value("--import-subscriptions")),
+        "captions-test" => run_captions_test(
+            value("--captions-test").filter(|v| !v.starts_with("--")),
+            app_version,
+        ),
         "comments-test" => run_comments_test(
             value("--comments-test").filter(|v| !v.starts_with("--")),
             app_version,
@@ -1159,6 +1166,80 @@ fn run_import_subscriptions(path: Option<String>) -> i32 {
         }
     }
 }
+fn run_captions_test(video_id: Option<String>, app_version: &str) -> i32 {
+    use yt_core::captions::{self, CaptionKind};
+    let id = video_id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());
+    let ex = Extractor::new(default_extractor_config(None, None), CodecCaps::default());
+    let streams = match ex.extract(&id) {
+        Ok(r) => r.streams,
+        Err(e) => {
+            println!("captions ok=false stage=extract kind={:?}", e.kind);
+            return 1;
+        }
+    };
+    println!(
+        "captions tracks={} chapters={} video={id}",
+        streams.captions.len(),
+        streams.chapters.len()
+    );
+    for t in &streams.captions {
+        println!(
+            "caption_track lang={} kind={:?} ext={} name={:?}",
+            t.lang, t.kind, t.ext, t.name
+        );
+    }
+    for c in streams.chapters.iter().take(5) {
+        println!("chapter start={:.0} end={:.0} title={:?}", c.start, c.end, c.title);
+    }
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("captions ok=false err={e}");
+            return 1;
+        }
+    };
+    let rt = runtime();
+    let ui = captions::tracks_for_ui(&streams.captions, "ru");
+    let picks = [
+        ui.iter().find(|t| t.kind != CaptionKind::AutoTranslated).copied(),
+        captions::preferred_track(&ui, "ru"),
+    ];
+    let mut failed = 0;
+    for t in picks.into_iter().flatten() {
+        let t0 = Instant::now();
+        match rt.block_on(captions::fetch_cues(&http, t)) {
+            Ok(cues) => {
+                println!(
+                    "captions fetch ok=true lang={} kind={:?} cues={} ms={}",
+                    t.lang,
+                    t.kind,
+                    cues.len(),
+                    t0.elapsed().as_millis()
+                );
+                for c in cues.iter().take(3) {
+                    println!("cue {}..{} {:?}", c.start_ms, c.end_ms, c.text);
+                }
+                if let Some(mid) = cues.get(cues.len() / 2) {
+                    println!(
+                        "active_at_{} {:?}",
+                        mid.start_ms,
+                        captions::active_text(&cues, mid.start_ms + 1)
+                    );
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                println!("captions fetch ok=false lang={} kind={:?} err={e}", t.lang, t.kind);
+            }
+        }
+    }
+    if failed == 0 {
+        0
+    } else {
+        1
+    }
+}
+
 fn run_comments_test(video_id: Option<String>, app_version: &str) -> i32 {
     use yt_core::{InnerTubeClient, Locale};
     let id = video_id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());

@@ -1,6 +1,7 @@
 //! Данные YouTube для Yutate: свой клиент InnerTube + RSS (D-021) и видеодвижок yt-dlp (D-020).
 
 pub mod auth;
+pub mod captions;
 pub mod comments;
 pub mod cookies;
 pub mod dataapi;

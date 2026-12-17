@@ -80,6 +80,7 @@ jobs:
           foreach ($v in $vids.Split(" ", [StringSplitOptions]::RemoveEmptyEntries)) {
             Run "comments-$v" @("--comments-test", $v)
             Run "extras-$v" @("--extras-test", $v)
+            Run "captions-$v" @("--captions-test", $v)
           }
           $first = $vids.Split(" ", [StringSplitOptions]::RemoveEmptyEntries)[0]
           Run "extract-$first" @("--extract", $first)
