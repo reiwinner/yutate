@@ -250,6 +250,24 @@ impl InnerTubeClient {
         self.playlist("WL").await
     }
 
+    /// Первая страница комментариев (сортировка YouTube по умолчанию — «Популярные»).
+    pub async fn comments(&self, video_id: &str) -> YtResult<crate::comments::CommentsPage> {
+        let next = self.post("next", json!({ "videoId": video_id })).await?;
+        let Some(token) = crate::comments::find_comments_token(&next) else {
+            return Ok(crate::comments::CommentsPage {
+                disabled: crate::comments::comments_disabled(&next),
+                ..Default::default()
+            });
+        };
+        self.comments_more(&token).await
+    }
+
+    /// Следующая страница, другая сортировка (`SortOption::token`) или ответы (`Comment::replies_token`).
+    pub async fn comments_more(&self, token: &str) -> YtResult<crate::comments::CommentsPage> {
+        let v = self.post("next", json!({ "continuation": token })).await?;
+        Ok(crate::comments::parse_comments(&v))
+    }
+
     pub async fn playlist(&self, playlist_id: &str) -> YtResult<PlaylistPage> {
         let browse_id = if playlist_id.starts_with("VL") {
             playlist_id.to_string()

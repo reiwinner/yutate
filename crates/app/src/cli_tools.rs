@@ -13,7 +13,8 @@
 //! - `--import-cookies <cookies.txt>` — вход через cookies (под DPAPI);
 //! - `--cookies-test` — главная, «Смотреть позже» и история YouTube от имени аккаунта;
 //! - `--forget-cookies` — забыть cookies;
-//! - `--import-subscriptions <subscriptions.csv | .opml>` — подписки без входа (Google Takeout / OPML).
+//! - `--import-subscriptions <subscriptions.csv | .opml>` — подписки без входа (Google Takeout / OPML);
+//! - `--comments-test [id видео]` — комментарии: первая страница, сортировка «новые», ответы, подгрузка.
 //!
 //! Флаги `--ytdlp <путь>` и `--qjs <путь>` переопределяют раскладку `tools\` рядом с exe.
 
@@ -55,6 +56,8 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "forget-cookies"
     } else if pos("--import-subscriptions").is_some() {
         "import-subscriptions"
+    } else if pos("--comments-test").is_some() {
+        "comments-test"
     } else {
         return None;
     };
@@ -95,6 +98,10 @@ pub fn try_run(args: &[String], app_version: &str) -> Option<i32> {
         "logout" => run_logout(app_version),
         "import-cookies" => run_import_cookies(value("--import-cookies")),
         "import-subscriptions" => run_import_subscriptions(value("--import-subscriptions")),
+        "comments-test" => run_comments_test(
+            value("--comments-test").filter(|v| !v.starts_with("--")),
+            app_version,
+        ),
         "cookies-test" => run_cookies_test(app_version),
         "forget-cookies" => match crate::account::forget_cookies() {
             Ok(()) => {
@@ -1151,4 +1158,86 @@ fn run_import_subscriptions(path: Option<String>) -> i32 {
             1
         }
     }
+}
+fn run_comments_test(video_id: Option<String>, app_version: &str) -> i32 {
+    use yt_core::{InnerTubeClient, Locale};
+    let id = video_id.unwrap_or_else(|| "dQw4w9WgXcQ".to_string());
+    let http = match yt_core::net::build_http_client(app_version) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("comments ok=false err={e}");
+            return 1;
+        }
+    };
+    let c = InnerTubeClient::new(http, Locale::default());
+    let rt = runtime();
+    let t = Instant::now();
+    let first = match rt.block_on(c.comments(&id)) {
+        Ok(p) => p,
+        Err(e) => {
+            println!("comments ok=false stage=first err={e}");
+            return 1;
+        }
+    };
+    println!(
+        "comments first ok=true video={id} disabled={} count={:?} sorts={:?} threads={} more={} ms={}",
+        first.disabled,
+        first.count_text,
+        first.sort_options.iter().map(|o| o.title.as_str()).collect::<Vec<_>>(),
+        first.comments.len(),
+        first.continuation.is_some(),
+        t.elapsed().as_millis()
+    );
+    for cm in first.comments.iter().take(3) {
+        println!(
+            "  {} | likes={:?} replies={:?} pinned={} creator={} | {}",
+            cm.author,
+            cm.like_count_text,
+            cm.reply_count_text,
+            cm.is_pinned,
+            cm.is_creator,
+            cm.text
+                .chars()
+                .take(60)
+                .collect::<String>()
+                .replace('\n', " ")
+        );
+    }
+    let mut failed = i32::from(first.comments.is_empty() && !first.disabled);
+    if let Some(newest) = first.sort_options.iter().find(|o| !o.selected) {
+        match rt.block_on(c.comments_more(&newest.token)) {
+            Ok(p) => println!(
+                "comments sort={:?} ok=true threads={}",
+                newest.title,
+                p.comments.len()
+            ),
+            Err(e) => {
+                failed = 1;
+                println!("comments sort ok=false err={e}");
+            }
+        }
+    }
+    if let Some(tok) = first.comments.iter().find_map(|c| c.replies_token.clone()) {
+        match rt.block_on(c.comments_more(&tok)) {
+            Ok(p) => println!(
+                "comments replies ok=true replies={} all_reply={}",
+                p.comments.len(),
+                p.comments.iter().all(|c| c.is_reply)
+            ),
+            Err(e) => {
+                failed = 1;
+                println!("comments replies ok=false err={e}");
+            }
+        }
+    }
+    if let Some(tok) = &first.continuation {
+        match rt.block_on(c.comments_more(tok)) {
+            Ok(p) => println!("comments more ok=true threads={}", p.comments.len()),
+            Err(e) => {
+                failed = 1;
+                println!("comments more ok=false err={e}");
+            }
+        }
+    }
+    failed
 }

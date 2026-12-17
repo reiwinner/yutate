@@ -105,6 +105,10 @@ pub enum DataRequest {
     WatchLater,
     /// Лента новых видео локальных подписок (без входа, через RSS).
     LocalSubscriptionFeed,
+    /// Комментарии к видео (первая страница).
+    Comments(String),
+    /// Следующая страница комментариев, другая сортировка или ответы на ветку.
+    CommentsMore(String),
     /// Следующая страница ленты аккаунта через cookies (токен из `Page::continuation`).
     CookieMore(String),
 }
@@ -141,6 +145,7 @@ pub enum DataResult {
     DevicePoll(DevicePollResult),
     SignedOut,
     SponsorSegments(Vec<yt_core::extras::sponsorblock::Segment>),
+    Comments(Box<yt_core::comments::CommentsPage>),
     Branding(yt_core::extras::dearrow::Branding),
     Votes(Option<yt_core::extras::ryd::Votes>),
 }
@@ -401,6 +406,16 @@ async fn run_async(
             let session = require_signed_in()?;
             let channels = fetch_all_subscriptions(&http, &session).await?;
             Ok(DataResult::Subscriptions(channels))
+        }
+        DataRequest::Comments(id) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Comments(Box::new(c.comments(&id).await?)))
+        }
+        DataRequest::CommentsMore(token) => {
+            let c = InnerTubeClient::new(http, locale_for(lang));
+            Ok(DataResult::Comments(Box::new(
+                c.comments_more(&token).await?,
+            )))
         }
         DataRequest::LocalSubscriptionFeed => {
             let channels = local_subs().cards();
