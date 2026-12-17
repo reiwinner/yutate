@@ -1,0 +1,129 @@
+name: Live smoke (Windows runner)
+
+# Живые проверки без ВМ: CLI-режимы против настоящих YouTube / SponsorBlock / DeArrow / RYD,
+# переносной режим (D-026: никаких следов в профиле), переход со старого %LOCALAPPDATA%\Yutate,
+# короткий запуск окна. Запускается вручную или пушем в ветку `t/live-*`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      videos:
+        description: "id видео для --comments-test / --extract через пробел"
+        default: "dQw4w9WgXcQ 9bZkp7q19f0 b-MVZQAdhwE"
+  push:
+    branches: ["t/live-*"]
+
+env:
+  CARGO_TERM_COLOR: always
+  QJS_TAG: v0.18.0
+
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release exe
+        run: cargo xtask build --release
+
+      - name: Portable folder with tools
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP "Yutate"
+          New-Item -ItemType Directory -Force -Path "$app/tools/yt-dlp" | Out-Null
+          Copy-Item target/i686-win7-windows-msvc/release/yutate.exe $app/
+          curl.exe -fsSL -o "$app/tools/qjs.exe" "https://github.com/quickjs-ng/quickjs/releases/download/$env:QJS_TAG/qjs-windows-x86.exe"
+          $base = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download"
+          curl.exe -fsSL -o yt.zip "$base/yt-dlp_win_x86.zip"
+          Expand-Archive yt.zip -DestinationPath yt-unpacked -Force
+          $exe = Get-ChildItem yt-unpacked -Recurse -Include yt-dlp_x86.exe, yt-dlp.exe | Select-Object -First 1
+          Copy-Item -Recurse -Force (Join-Path $exe.DirectoryName "*") "$app/tools/yt-dlp/"
+          (& (Join-Path "$app/tools/yt-dlp" $exe.Name) --version).Trim() | Set-Content -Encoding Ascii -NoNewline "$app/tools/yt-dlp/VERSION.txt"
+          "APP=$app" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Snapshot profile (before)
+        shell: pwsh
+        run: |
+          $snap = foreach ($root in @($env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE)) {
+            Get-ChildItem -Force -Name $root | ForEach-Object { Join-Path $root $_ }
+          }
+          $snap | Sort-Object | Set-Content "$env:RUNNER_TEMP/profile-before.txt"
+          reg export HKCU "$env:RUNNER_TEMP/hkcu-before.reg" /y | Out-Null
+
+      - name: CLI live checks
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "out"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          function Run([string]$name, [string[]]$args_) {
+            $log = Join-Path $out "$name.txt"
+            $p = Start-Process -FilePath "$env:APP/yutate.exe" -ArgumentList $args_ -Wait -PassThru -NoNewWindow `
+                 -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            Write-Host "===== $name (exit $($p.ExitCode)) ====="
+            Get-Content $log, "$log.err" -ErrorAction SilentlyContinue | Write-Host
+          }
+          Run "probe-yt" @("--probe-yt", "космос")
+          $vids = "${{ github.event.inputs.videos }}"
+          if (-not $vids) { $vids = "dQw4w9WgXcQ 9bZkp7q19f0 b-MVZQAdhwE" }
+          foreach ($v in $vids.Split(" ", [StringSplitOptions]::RemoveEmptyEntries)) {
+            Run "comments-$v" @("--comments-test", $v)
+            Run "extras-$v" @("--extras-test", $v)
+          }
+          $first = $vids.Split(" ", [StringSplitOptions]::RemoveEmptyEntries)[0]
+          Run "extract-$first" @("--extract", $first)
+          Run "app-update" @("--app-update", "--prerelease")
+
+      - name: Window run + migration from %LOCALAPPDATA%\Yutate
+        shell: pwsh
+        run: |
+          $legacy = Join-Path $env:LOCALAPPDATA "Yutate"
+          New-Item -ItemType Directory -Force -Path "$legacy/logs" | Out-Null
+          '{"version":1,"entries":[{"id":"dQw4w9WgXcQ","title":"Migrated","watched_at":1}]}' | Set-Content -Encoding utf8 "$legacy/history.json"
+          '{"version":1,"dearrow_titles":false}' | Set-Content -Encoding utf8 "$legacy/settings.json"
+          "old log" | Set-Content "$legacy/logs/yutate.log"
+          $log = Join-Path $env:RUNNER_TEMP "out/gui.log"
+          $p = Start-Process -FilePath "$env:APP/yutate.exe" -ArgumentList @("--exit-after-ms", "15000", "--log-file", $log) -Wait -PassThru
+          Write-Host "gui exit $($p.ExitCode)"
+          Get-Content $log -ErrorAction SilentlyContinue | Select-Object -First 80 | Write-Host
+          Write-Host "--- data folder ---"
+          Get-ChildItem -Recurse -Force "$env:APP/data" | Select-Object -First 60 | ForEach-Object { $_.FullName.Substring($env:APP.Length) } | Write-Host
+          $ok = (Test-Path "$env:APP/data/history.json") -and (Test-Path "$env:APP/data/settings.json") -and -not (Test-Path $legacy)
+          Write-Host "migration_ok=$ok"
+          if (-not $ok) { throw "migration from %LOCALAPPDATA%\Yutate failed" }
+
+      - name: Profile and registry traces (after)
+        shell: pwsh
+        run: |
+          $snap = foreach ($root in @($env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE)) {
+            Get-ChildItem -Force -Name $root | ForEach-Object { Join-Path $root $_ }
+          }
+          $snap | Sort-Object | Set-Content "$env:RUNNER_TEMP/profile-after.txt"
+          $before = Get-Content "$env:RUNNER_TEMP/profile-before.txt"
+          $new = Compare-Object $before $snap | Where-Object SideIndicator -eq "=>" | ForEach-Object InputObject
+          Write-Host "new entries in profile: $($new.Count)"
+          $new | Write-Host
+          reg export HKCU "$env:RUNNER_TEMP/hkcu-after.reg" /y | Out-Null
+          $rb = Get-Content "$env:RUNNER_TEMP/hkcu-before.reg"
+          $ra = Get-Content "$env:RUNNER_TEMP/hkcu-after.reg"
+          $keys = Compare-Object $rb $ra | Where-Object SideIndicator -eq "=>" | ForEach-Object InputObject | Where-Object { $_ -like "[*" }
+          Write-Host "new/changed HKCU keys: $($keys.Count)"
+          $keys | Select-Object -First 40 | Write-Host
+          $ours = $new | Where-Object { $_ -match "Yutate|yt-dlp|\.cache|quickjs" }
+          if ($ours) { Write-Host "TRACES:"; $ours | Write-Host; throw "Yutate left files in the user profile" }
+          Write-Host "Temp usage:"
+          Get-ChildItem -Force (Join-Path $env:TEMP "Yutate") -ErrorAction SilentlyContinue | ForEach-Object Name | Write-Host
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-smoke-logs
+          path: |
+            ${{ runner.temp }}/out
+            ${{ runner.temp }}/profile-*.txt
