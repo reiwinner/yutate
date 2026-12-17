@@ -16,6 +16,10 @@ on:
       shots:
         description: "секунды от запуска, когда снимать экран"
         default: "4 10 18 28 40"
+      offline_check:
+        description: "проверка без сети: подписка → обычный запуск → запрет сети брандмауэром → запуск и снимок"
+        type: boolean
+        default: false
   push:
     branches: ["t/live-*"]
 
@@ -138,6 +142,39 @@ jobs:
           if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force }
           Write-Host "ui exit $($p.ExitCode)"
           Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 60 | Write-Host
+
+      - name: Offline check (firewall blocks yutate.exe)
+        if: ${{ github.event.inputs.offline_check == 'true' }}
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $exe = "$env:APP/yutate.exe"
+          $subs = '{"version":1,"channels":[{"channel_id":"UCHnyfMqiRRG1u-2MsSQLbXA","name":"Veritasium","avatar_url":null,"added_at":1}]}'
+          Set-Content -Encoding utf8 "$env:APP/data/subscriptions.json" $subs
+          $log1 = Join-Path $env:RUNNER_TEMP "out/online.log"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--exit-after-ms", "20000", "--log-file", $log1) -PassThru -Wait
+          Get-Content $log1 -ErrorAction SilentlyContinue | Select-String "subscriptions_feed" | Write-Host
+          Write-Host "cache: $(Test-Path (Join-Path $env:TEMP 'Yutate/cache/subs_feed.json'))"
+          New-NetFirewallRule -DisplayName "yutate-offline" -Direction Outbound -Program (Resolve-Path $exe).Path -Action Block | Out-Null
+          $log2 = Join-Path $env:RUNNER_TEMP "out/offline.log"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--exit-after-ms", "25000", "--log-file", $log2) -PassThru
+          Start-Sleep -Seconds 12
+          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq "image/jpeg"
+          $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]72)
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $ms = New-Object System.IO.MemoryStream
+          $bmp.Save($ms, $enc, $ep)
+          $b64 = [Convert]::ToBase64String($ms.ToArray())
+          Write-Host "SHOT-BEGIN 90 t=offline"
+          for ($k = 0; $k -lt $b64.Length; $k += 4000) { Write-Host $b64.Substring($k, [Math]::Min(4000, $b64.Length - $k)) }
+          Write-Host "SHOT-END 90"
+          if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force }
+          Remove-NetFirewallRule -DisplayName "yutate-offline"
+          Get-Content $log2 -ErrorAction SilentlyContinue | Select-String "subscriptions_feed|offline" | Write-Host
 
       - name: Profile and registry traces (after)
         shell: pwsh
