@@ -419,6 +419,9 @@ async fn run_async(
             Ok(DataResult::Comments(Box::new(c.comments(&id).await?)))
         }
         DataRequest::Captions(track) => {
+            if let Some(cues) = cached_captions(&track.url) {
+                return Ok(DataResult::Captions(cues));
+            }
             let cues = yt_core::captions::fetch_cues(&http, &track)
                 .await
                 .map_err(|e| DataError {
@@ -427,6 +430,7 @@ async fn run_async(
                     engine_update_suggested: false,
                     needs_relogin: false,
                 })?;
+            store_captions(&track.url, &cues);
             Ok(DataResult::Captions(cues))
         }
         DataRequest::CommentsMore(token) => {
@@ -1435,6 +1439,35 @@ pub fn local_subs() -> MutexGuard<'static, yt_core::local_subs::LocalSubs> {
         })
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Последние загруженные дорожки субтитров (ключ — ссылка): повторное открытие видео
+/// или переключение языков туда-обратно не дёргает YouTube (автоперевод быстро упирается в 429).
+static CAPTIONS_CACHE: OnceLock<Mutex<VecDeque<(String, Vec<yt_core::captions::Cue>)>>> =
+    OnceLock::new();
+const CAPTIONS_CACHE_LEN: usize = 8;
+
+fn captions_cache() -> MutexGuard<'static, VecDeque<(String, Vec<yt_core::captions::Cue>)>> {
+    CAPTIONS_CACHE
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+fn cached_captions(url: &str) -> Option<Vec<yt_core::captions::Cue>> {
+    captions_cache()
+        .iter()
+        .find(|(u, _)| u == url)
+        .map(|(_, c)| c.clone())
+}
+
+fn store_captions(url: &str, cues: &[yt_core::captions::Cue]) {
+    let mut cache = captions_cache();
+    cache.retain(|(u, _)| u != url);
+    cache.push_back((url.to_string(), cues.to_vec()));
+    while cache.len() > CAPTIONS_CACHE_LEN {
+        cache.pop_front();
+    }
 }
 
 /// Вход через Google (OAuth) есть и действует.

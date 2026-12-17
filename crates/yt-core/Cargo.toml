@@ -11,5 +11,5 @@ rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ring = "0.17"
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 webpki-roots = { workspace = true }

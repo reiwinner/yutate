@@ -385,17 +385,36 @@ pub fn active_text(cues: &[Cue], t_ms: u64) -> Option<String> {
     Some(lines[keep..].join("\n"))
 }
 
-/// Скачать и разобрать дорожку.
+/// Паузы перед повтором при HTTP 429: автоперевод YouTube ограничивает чаще всего.
+const RETRY_429_DELAYS_MS: [u64; 2] = [2000, 5000];
+
+/// Скачать и разобрать дорожку (при 429 — до двух повторов с паузой).
 pub async fn fetch_cues(http: &reqwest::Client, track: &CaptionTrack) -> Result<Vec<Cue>, String> {
-    let resp = http
-        .get(&track.url)
-        .send()
-        .await
-        .map_err(|e| format!("captions request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("captions http {}", status.as_u16()));
-    }
+    let mut attempt = 0;
+    let resp = loop {
+        let resp = http
+            .get(&track.url)
+            .send()
+            .await
+            .map_err(|e| format!("captions request: {e}"))?;
+        let status = resp.status();
+        if status.as_u16() == 429 && attempt < RETRY_429_DELAYS_MS.len() {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                RETRY_429_DELAYS_MS[attempt],
+            ))
+            .await;
+            attempt += 1;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!(
+                "captions http {} (attempts {})",
+                status.as_u16(),
+                attempt + 1
+            ));
+        }
+        break resp;
+    };
     let body = resp
         .text()
         .await
