@@ -250,6 +250,63 @@ impl InnerTubeClient {
         self.playlist("WL").await
     }
 
+    fn require_cookies(&self, what: &str) -> YtResult<()> {
+        if self.cookies.is_none() {
+            return Err(YtError::new(
+                YtErrorKind::Http(401),
+                format!("{what}: нужен вход через cookies"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Лайк / дизлайк / снять оценку от имени аккаунта (cookies).
+    pub async fn set_like(&self, video_id: &str, rating: crate::dataapi::Rating) -> YtResult<()> {
+        self.require_cookies("like")?;
+        let endpoint = match rating {
+            crate::dataapi::Rating::Like => "like/like",
+            crate::dataapi::Rating::Dislike => "like/dislike",
+            crate::dataapi::Rating::None => "like/removelike",
+        };
+        self.post(endpoint, json!({ "target": { "videoId": video_id } }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Подписаться / отписаться от канала от имени аккаунта (cookies).
+    pub async fn set_subscribed(&self, channel_id: &str, subscribed: bool) -> YtResult<()> {
+        self.require_cookies("subscription")?;
+        let endpoint = if subscribed {
+            "subscription/subscribe"
+        } else {
+            "subscription/unsubscribe"
+        };
+        self.post(endpoint, json!({ "channelIds": [channel_id] }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Добавить / убрать видео в «Смотреть позже» (или другой свой плейлист) через cookies.
+    pub async fn edit_playlist(
+        &self,
+        playlist_id: &str,
+        video_id: &str,
+        add: bool,
+    ) -> YtResult<()> {
+        self.require_cookies("edit_playlist")?;
+        let action = if add {
+            json!({ "addedVideoId": video_id, "action": "ACTION_ADD_VIDEO" })
+        } else {
+            json!({ "removedVideoId": video_id, "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID" })
+        };
+        self.post(
+            "browse/edit_playlist",
+            json!({ "playlistId": playlist_id, "actions": [action] }),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// Первая страница комментариев (сортировка YouTube по умолчанию — «Популярные»).
     pub async fn comments(&self, video_id: &str) -> YtResult<crate::comments::CommentsPage> {
         let next = self.post("next", json!({ "videoId": video_id })).await?;

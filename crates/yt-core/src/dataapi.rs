@@ -70,14 +70,29 @@ impl DataApi<'_> {
         method: reqwest::Method,
         path_and_query: &str,
     ) -> Result<Option<Value>, AuthError> {
+        self.call_with_body(method, path_and_query, None).await
+    }
+
+    async fn call_with_body(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<Value>, AuthError> {
         let mut retried = false;
         loop {
             let token = self.session.access_token(self.http).await?;
-            let resp = self
+            let req = self
                 .http
                 .request(method.clone(), format!("{API_BASE}/{path_and_query}"))
-                .bearer_auth(&token)
-                .header(reqwest::header::CONTENT_LENGTH, "0")
+                .bearer_auth(&token);
+            let req = match body {
+                Some(b) => req
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(b.to_string()),
+                None => req.header(reqwest::header::CONTENT_LENGTH, "0"),
+            };
+            let resp = req
                 .send()
                 .await
                 .map_err(|e| AuthError::Network(e.to_string()))?;
@@ -161,6 +176,89 @@ impl DataApi<'_> {
         .await
         .map(|_| ())
     }
+
+    /// Id моей подписки на канал (`None` — не подписан). 1 единица.
+    pub async fn find_subscription(&self, channel_id: &str) -> Result<Option<String>, AuthError> {
+        let v = self
+            .get(&format!(
+                "subscriptions?part=id&mine=true&forChannelId={}",
+                url_encode(channel_id)
+            ))
+            .await?;
+        Ok(first_item_id(&v))
+    }
+
+    /// Подписаться на канал → id подписки. 50 единиц.
+    pub async fn subscribe(&self, channel_id: &str) -> Result<String, AuthError> {
+        let body = serde_json::json!({"snippet": {"resourceId": {"kind": "youtube#channel", "channelId": channel_id}}});
+        let v = self
+            .call_with_body(
+                reqwest::Method::POST,
+                "subscriptions?part=snippet",
+                Some(&body),
+            )
+            .await?
+            .ok_or_else(|| AuthError::Parse("empty body".into()))?;
+        v.get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| AuthError::Parse("no subscription id".into()))
+    }
+
+    /// Отписаться (id из `find_subscription` / `subscribe`). 50 единиц.
+    pub async fn unsubscribe(&self, subscription_id: &str) -> Result<(), AuthError> {
+        self.call(
+            reqwest::Method::DELETE,
+            &format!("subscriptions?id={}", url_encode(subscription_id)),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Добавить видео в свой плейлист. 50 единиц.
+    pub async fn add_to_playlist(
+        &self,
+        playlist_id: &str,
+        video_id: &str,
+    ) -> Result<(), AuthError> {
+        let body = serde_json::json!({"snippet": {"playlistId": playlist_id, "resourceId": {"kind": "youtube#video", "videoId": video_id}}});
+        self.call_with_body(
+            reqwest::Method::POST,
+            "playlistItems?part=snippet",
+            Some(&body),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Создать плейлист (`private` — только для себя) → id. 50 единиц.
+    pub async fn create_playlist(&self, title: &str, private: bool) -> Result<String, AuthError> {
+        let body = serde_json::json!({
+            "snippet": {"title": title},
+            "status": {"privacyStatus": if private { "private" } else { "unlisted" }}
+        });
+        let v = self
+            .call_with_body(
+                reqwest::Method::POST,
+                "playlists?part=snippet,status",
+                Some(&body),
+            )
+            .await?
+            .ok_or_else(|| AuthError::Parse("empty body".into()))?;
+        v.get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| AuthError::Parse("no playlist id".into()))
+    }
+}
+
+fn first_item_id(v: &Value) -> Option<String> {
+    v.get("items")?
+        .as_array()?
+        .first()?
+        .get("id")?
+        .as_str()
+        .map(str::to_string)
 }
 
 fn api_error(status: u16, v: &Value) -> AuthError {
@@ -358,6 +456,16 @@ mod tests {
         assert!(
             matches!(api_error(404, &other), AuthError::Http(404, m) if m.contains("videoNotFound"))
         );
+    }
+
+    #[test]
+    fn subscription_lookup() {
+        assert_eq!(
+            first_item_id(&json!({"items": [{"kind": "youtube#subscription", "id": "SUB1"}]}))
+                .as_deref(),
+            Some("SUB1")
+        );
+        assert_eq!(first_item_id(&json!({"items": []})), None);
     }
 
     #[test]
