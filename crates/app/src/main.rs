@@ -70,6 +70,8 @@ struct CliArgs {
     subs_selftest: bool,
     /// `--open-video=<id>`: сразу страница видео (проверка плеера и HUD).
     open_video: Option<String>,
+    /// `--captions=<язык>`: включить субтитры на этот запуск (проверка; в настройки не пишется).
+    captions_lang: Option<String>,
     /// `--comments-selftest[=<id>]`: страница комментариев с автопроверкой (4.3).
     comments_selftest: Option<String>,
     log_file: Option<PathBuf>,
@@ -221,6 +223,8 @@ impl CliArgs {
                         args.qjs = Some(p.to_string());
                     } else if let Some(n) = arg.strip_prefix("--video-selftest-cycles=") {
                         args.video_selftest_cycles = n.parse::<u32>().ok();
+                    } else if let Some(lang) = arg.strip_prefix("--captions=") {
+                        args.captions_lang = Some(lang.trim().to_string());
                     } else if let Some(vid) = arg.strip_prefix("--open-video=") {
                         args.open_video = Some(vid.trim().to_string());
                     } else if let Some(vid) = arg.strip_prefix("--comments-selftest=") {
@@ -645,7 +649,9 @@ fn main() {
     // После самообновления удаляем `*.old` в фоне.
     app_update::cleanup_in_background();
 
-    drop(services::settings());
+    if let Some(lang) = &cli.captions_lang {
+        services::settings().captions_lang = lang.clone();
+    }
 
     // Основной режим (Фаза 1, 1.B3/1.B4): однооконная оболочка Modern UI + реальные страницы YouTube.
     // Демо-страницы 1.B1 (`HomeStubPage`, `DemoDetailPage`, `DemoErrorPage`, 200 тестовых плиток)

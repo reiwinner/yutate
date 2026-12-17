@@ -1815,18 +1815,8 @@ impl VideoPage {
 
         self.play_btn_rect = Rect::new(vr.x + 14.0, ctrl_y, 44.0, btn_h);
         self.fullscreen_btn_rect = Rect::new(vr.right() - 14.0 - 44.0, ctrl_y, 44.0, btn_h);
-        // Громкость: кнопка динамика («Без звука») и ползунок, если хватает ширины.
+        // Громкость: кнопка динамика («Без звука»); ползунок — ниже, если останется место под время.
         self.volume_btn_rect = Rect::new(self.play_btn_rect.right() + 4.0, ctrl_y, 44.0, btn_h);
-        self.volume_slider_rect = if vr.width >= 520.0 {
-            Rect::new(self.volume_btn_rect.right(), ctrl_y, 104.0, btn_h)
-        } else {
-            Rect::default()
-        };
-        let controls_right = if self.volume_slider_rect.is_empty() {
-            self.volume_btn_rect.right()
-        } else {
-            self.volume_slider_rect.right()
-        };
 
         let q_label = self.quality_button_label();
         let q_w = (q_label.chars().count() as f32 * 8.2 + 28.0)
@@ -1846,8 +1836,22 @@ impl VideoPage {
             self.cc_btn_rect.x
         };
 
+        // Ползунок громкости — только если после него останется ≥ 100 DIP под «0:00 / 0:00».
+        let slider_w = 104.0;
+        let room_with_slider = right_bound - (self.volume_btn_rect.right() + slider_w) - 22.0;
+        self.volume_slider_rect = if room_with_slider >= 100.0 {
+            Rect::new(self.volume_btn_rect.right(), ctrl_y, slider_w, btn_h)
+        } else {
+            Rect::default()
+        };
+        let controls_right = if self.volume_slider_rect.is_empty() {
+            self.volume_btn_rect.right()
+        } else {
+            self.volume_slider_rect.right()
+        };
+
         let time_x = controls_right + 12.0;
-        let time_w = (right_bound - time_x - 10.0).max(80.0);
+        let time_w = (right_bound - time_x - 10.0).max(60.0);
         self.time_rect = Rect::new(time_x, ctrl_y + 10.0, time_w, 22.0);
 
         // Индикаторы загрузки/буферизации и кнопки ошибки/повтора по центру видеообласти.
@@ -2346,14 +2350,22 @@ impl VideoPage {
                 time_label.push_str(&ch.title);
             }
         }
+        // Время и название главы — строго в своей области (не наезжать на «CC» и качество).
+        ctx.push_clip(self.time_rect);
         ctx.draw_text(
             &time_label,
-            self.time_rect,
+            Rect::new(
+                self.time_rect.x,
+                self.time_rect.y,
+                self.time_rect.width + 400.0,
+                self.time_rect.height,
+            ),
             TextStyle::Body,
             Color::WHITE,
             TextAlign::Leading,
             false,
         );
+        ctx.pop_clip();
 
         // 6a. Кнопка субтитров «CC» (подсвечена, если субтитры включены).
         if !self.cc_btn_rect.is_empty() {
