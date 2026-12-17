@@ -56,6 +56,13 @@ struct Row {
     read_more: Rect,
     replies_btn: Rect,
     author: Rect,
+    /// Видимая высота текста комментария.
+    text_h: f32,
+}
+
+/// Строка «Нравится / Отмечено автором» нужна не всем комментариям.
+fn has_footer(c: &Comment) -> bool {
+    !c.like_count_text.is_empty() || c.hearted
 }
 
 impl Row {
@@ -77,6 +84,7 @@ impl Row {
             read_more: Rect::default(),
             replies_btn: Rect::default(),
             author: Rect::default(),
+            text_h: 0.0,
         }
     }
 }
@@ -85,7 +93,7 @@ enum State {
     Loading(u64),
     Ready,
     Disabled,
-    Error(&'static str),
+    Error,
 }
 
 /// Шаги автопроверки `--comments-selftest`.
@@ -131,6 +139,7 @@ pub struct CommentsPage {
     s_load_more: &'static str,
 
     selftest: Option<(Selftest, Instant)>,
+    selftest_replies: usize,
 }
 
 impl CommentsPage {
@@ -142,7 +151,7 @@ impl CommentsPage {
             } else {
                 format!("{} · {}", s.comments_title, video_title)
             },
-            state: State::Error("error_youtube_failed"),
+            state: State::Error,
             count_text: String::new(),
             sorts: Vec::new(),
             sort_btns: Vec::new(),
@@ -168,6 +177,7 @@ impl CommentsPage {
             s_likes: s.comments_likes,
             s_load_more: s.comments_loading_more,
             selftest: None,
+            selftest_replies: 0,
         }
     }
 
@@ -279,6 +289,7 @@ impl CommentsPage {
                         read_more: Rect::default(),
                         replies_btn: Rect::default(),
                         author: Rect::default(),
+                        text_h: 0.0,
                     },
                 );
             }
@@ -302,7 +313,7 @@ impl CommentsPage {
         let lr = self.list_rect();
         let mut x = lr.right();
         for b in self.sort_btns.iter_mut().rev() {
-            let w = 150.0;
+            let w = 210.0;
             x -= w;
             b.set_rect(Rect::new(x, 10.0, w, 40.0));
             x -= 8.0;
@@ -354,6 +365,7 @@ impl CommentsPage {
                         full
                     };
                     h += text_h + 4.0;
+                    row.text_h = text_h;
                     row.read_more = if long {
                         let r = Rect::new(text_x, y + h, 200.0, 22.0);
                         h += 24.0;
@@ -361,7 +373,9 @@ impl CommentsPage {
                     } else {
                         Rect::default()
                     };
-                    h += 22.0; // лайки, сердечко
+                    if has_footer(c) {
+                        h += 22.0; // лайки, сердечко
+                    }
                     row.replies_btn =
                         if !matches!(replies, RepliesState::None | RepliesState::Shown) {
                             let r = Rect::new(text_x, y + h, 220.0, 30.0);
@@ -499,7 +513,7 @@ impl CommentsPage {
                     Err(e) => {
                         platform::logging::warn(&format!("comments failed: {}", e.detail));
                         self.ring.set_active(false);
-                        self.state = State::Error(e.l10n_key);
+                        self.state = State::Error;
                         let s = ctx.strings();
                         self.status = StatusView::new(
                             "!",
@@ -606,7 +620,7 @@ impl CommentsPage {
         let ready = matches!(self.state, State::Ready | State::Disabled);
         let elapsed = since.elapsed().as_secs_f32();
         let next = match step {
-            Selftest::WaitFirst if matches!(self.state, State::Error(_)) => {
+            Selftest::WaitFirst if matches!(self.state, State::Error) => {
                 platform::logging::info("selftest_status=FAIL stage=first");
                 ctx.request_exit();
                 Some(Selftest::Done)
@@ -616,16 +630,6 @@ impl CommentsPage {
                     "selftest_stage=comments_first count={:?} sorts={} rows={}",
                     self.count_text,
                     self.sorts.len(),
-                    self.rows.len()
-                ));
-                if let Some(o) = self.sorts.iter().find(|o| !o.selected).cloned() {
-                    self.select_sort(ctx, &o);
-                }
-                Some(Selftest::WaitSort)
-            }
-            Selftest::WaitSort if ready && elapsed > 1.5 => {
-                platform::logging::info(&format!(
-                    "selftest_stage=comments_sort rows={}",
                     self.rows.len()
                 ));
                 if let Some(i) = self.rows.iter().position(|r| {
@@ -641,14 +645,26 @@ impl CommentsPage {
                 }
                 Some(Selftest::WaitReplies)
             }
-            Selftest::WaitReplies if !self.reply_ticket_pending() && elapsed > 1.5 => {
-                let replies = self
+            // Пауза ~4 с, чтобы снимок экрана застал раскрытые ответы.
+            Selftest::WaitReplies if !self.reply_ticket_pending() && elapsed > 4.0 => {
+                self.selftest_replies = self
                     .rows
                     .iter()
                     .filter(|r| matches!(r.kind, RowKind::Comment { is_reply: true, .. }))
                     .count();
                 platform::logging::info(&format!(
-                    "selftest_stage=comments_replies replies={replies}"
+                    "selftest_stage=comments_replies replies={}",
+                    self.selftest_replies
+                ));
+                if let Some(o) = self.sorts.iter().find(|o| !o.selected).cloned() {
+                    self.select_sort(ctx, &o);
+                }
+                Some(Selftest::WaitSort)
+            }
+            Selftest::WaitSort if ready && elapsed > 1.5 => {
+                platform::logging::info(&format!(
+                    "selftest_stage=comments_sort rows={}",
+                    self.rows.len()
                 ));
                 self.scroller.add_velocity(6000.0);
                 ctx.set_animating(true);
@@ -660,10 +676,7 @@ impl CommentsPage {
                     self.rows.len()
                 ));
                 if n >= 2 || self.more_token.is_none() {
-                    let replies_ok = self
-                        .rows
-                        .iter()
-                        .any(|r| matches!(r.kind, RowKind::Comment { is_reply: true, .. }));
+                    let replies_ok = self.selftest_replies > 0;
                     let pass = self.rows.len() > 40 && replies_ok && self.sorts.len() >= 2;
                     platform::logging::info(&format!(
                         "selftest_summary rows={} replies={} sorts={}",
@@ -805,19 +818,7 @@ impl CommentsPage {
                 y += 22.0;
                 // Текст.
                 let text_top = y;
-                let text_bottom = if row.read_more != Rect::default() {
-                    origin.y + row.read_more.y
-                } else {
-                    origin.y + row.y + row.h
-                        - 22.0
-                        - if row.replies_btn != Rect::default() {
-                            32.0
-                        } else {
-                            0.0
-                        }
-                };
-                let text_rect =
-                    Rect::new(text_x, text_top, text_w, (text_bottom - text_top).max(18.0));
+                let text_rect = Rect::new(text_x, text_top, text_w, row.text_h.max(18.0));
                 ctx.push_clip(text_rect);
                 ctx.draw_text(
                     &c.text,
@@ -843,10 +844,11 @@ impl CommentsPage {
                     );
                 }
                 // Лайки и сердечко автора.
-                let footer_y = origin.y + row.y + row.h
-                    - 22.0
-                    - if row.replies_btn != Rect::default() {
-                        32.0
+                let footer_y = text_top
+                    + row.text_h
+                    + 4.0
+                    + if row.read_more != Rect::default() {
+                        24.0
                     } else {
                         0.0
                     };
@@ -968,7 +970,7 @@ impl Page for CommentsPage {
         if !self.count_text.is_empty() {
             ctx.draw_text(
                 &self.count_text,
-                Rect::new(lr.x, 16.0, (lr.width - 320.0).max(160.0), 30.0),
+                Rect::new(lr.x, 16.0, (lr.width - 440.0).max(160.0), 30.0),
                 TextStyle::Subheading,
                 theme.text_primary,
                 TextAlign::Leading,
@@ -991,7 +993,7 @@ impl Page for CommentsPage {
                 );
                 return;
             }
-            State::Error(_) | State::Disabled => {
+            State::Error | State::Disabled => {
                 self.status.render(ctx);
                 return;
             }
@@ -1057,7 +1059,7 @@ impl Page for CommentsPage {
             return true;
         }
         match self.state {
-            State::Error(_) => {
+            State::Error => {
                 let (dirty, clicked) = self.status.on_input(ev);
                 if dirty {
                     ctx.request_redraw();
