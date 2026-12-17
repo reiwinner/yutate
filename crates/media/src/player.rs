@@ -235,6 +235,8 @@ struct MseSession {
     eos_signaled: bool,
     seek_generation: u64,
     fallback_duration: f64,
+    /// «Только звук»: видеодорожки нет (`video_track` — заглушка без буфера и индекса).
+    audio_only: bool,
     video_track: DashTrackState,
     audio_track: DashTrackState,
 }
@@ -798,7 +800,8 @@ impl Player {
         self.transition_state(PlayerState::Loading);
 
         self.audio_only = quality.is_audio_only();
-        if quality.progressive {
+        // «Только звук» идёт через MSE: DASH-дорожку m4a Media Foundation как обычный файл не открывает.
+        if quality.progressive && !quality.is_audio_only() {
             let muxed = streams
                 .format(&quality.video_itag)
                 .ok_or_else(|| {
@@ -837,6 +840,7 @@ impl Player {
             ));
         }
 
+        let audio_only = quality.is_audio_only();
         let video_fmt = streams
             .format(&quality.video_itag)
             .ok_or_else(|| {
@@ -846,7 +850,13 @@ impl Player {
                 )
             })?
             .clone();
-        let audio_itag = quality.audio_itag.as_deref().ok_or_else(|| {
+        // У «только звук» единственный itag — звуковой (лежит в `video_itag`).
+        let audio_itag = if audio_only {
+            Some(quality.video_itag.as_str())
+        } else {
+            quality.audio_itag.as_deref()
+        };
+        let audio_itag = audio_itag.ok_or_else(|| {
             PlayerError::new(
                 PlayerErrorKind::NoPlayableStreams,
                 "DASH quality missing audio itag",
@@ -868,7 +878,7 @@ impl Player {
 
         let v_mime = video_fmt.mime();
         let a_mime = audio_fmt.mime();
-        if !engine.is_type_supported(&v_mime) {
+        if !audio_only && !engine.is_type_supported(&v_mime) {
             return Err(PlayerError::new(
                 PlayerErrorKind::UnsupportedFormat,
                 format!("MSE unsupported video MIME: {v_mime}"),
@@ -905,8 +915,15 @@ impl Player {
         };
 
         let fallback_duration = streams.duration_secs;
-        self.spawn_index_load(TrackKind::Video, v_src.clone(), fallback_duration);
+        if !audio_only {
+            self.spawn_index_load(TrackKind::Video, v_src.clone(), fallback_duration);
+        }
         self.spawn_index_load(TrackKind::Audio, a_src.clone(), fallback_duration);
+        let mut video_track = DashTrackState::new(v_src);
+        if audio_only {
+            // Буфер видео не создаём: считаем, что он «уже добавлен».
+            video_track.buffer_added = true;
+        }
 
         self.backend = ActiveBackend::Mse(Box::new(MseSession {
             engine,
@@ -916,7 +933,8 @@ impl Player {
             eos_signaled: false,
             seek_generation: 0,
             fallback_duration,
-            video_track: DashTrackState::new(v_src),
+            audio_only,
+            video_track,
             audio_track: DashTrackState::new(a_src),
         }));
         self.current_quality = Some(quality.clone());
@@ -1478,11 +1496,15 @@ impl Player {
                 && !s.engine.is_updating(TrackKind::Video)
                 && !s.engine.is_updating(TrackKind::Audio)
             {
-                if let (Some(vi), Some(ai)) = (&s.video_track.index, &s.audio_track.index) {
-                    let dur = vi
-                        .total_duration_secs
-                        .max(ai.total_duration_secs)
-                        .max(s.fallback_duration);
+                let total = match (&s.video_track.index, &s.audio_track.index) {
+                    (_, Some(ai)) if s.audio_only => Some(ai.total_duration_secs),
+                    (Some(vi), Some(ai)) => {
+                        Some(vi.total_duration_secs.max(ai.total_duration_secs))
+                    }
+                    _ => None,
+                };
+                if let Some(total) = total {
+                    let dur = total.max(s.fallback_duration);
                     if s.engine.set_duration(dur).is_ok() {
                         s.duration_set = true;
                         self.last_duration = dur;
@@ -1512,11 +1534,14 @@ impl Player {
         let anchor_time = self.position();
         let allow_behind_evict = self.pending_seek.is_none();
 
-        if let Some(err) =
-            self.pump_single_mse_track(TrackKind::Video, anchor_time, allow_behind_evict)
-        {
-            self.handle_mse_failure(err);
-            return;
+        let audio_only = matches!(&self.backend, ActiveBackend::Mse(s) if s.audio_only);
+        if !audio_only {
+            if let Some(err) =
+                self.pump_single_mse_track(TrackKind::Video, anchor_time, allow_behind_evict)
+            {
+                self.handle_mse_failure(err);
+                return;
+            }
         }
         if let Some(err) =
             self.pump_single_mse_track(TrackKind::Audio, anchor_time, allow_behind_evict)
@@ -1527,7 +1552,7 @@ impl Player {
 
         if let ActiveBackend::Mse(s) = &mut self.backend {
             if !s.eos_signaled
-                && s.video_track.all_segments_appended()
+                && (s.audio_only || s.video_track.all_segments_appended())
                 && s.audio_track.all_segments_appended()
                 && !s.engine.is_updating(TrackKind::Video)
                 && !s.engine.is_updating(TrackKind::Audio)
@@ -1712,8 +1737,12 @@ impl Player {
             ActiveBackend::Mse(s) => {
                 let st = s.engine.query_stats();
                 let anchor = self.pending_seek.unwrap_or(st.current_time.max(0.0));
-                let v_ranges = s.engine.buffered_ranges(TrackKind::Video);
                 let a_ranges = s.engine.buffered_ranges(TrackKind::Audio);
+                let v_ranges = if s.audio_only {
+                    a_ranges.clone()
+                } else {
+                    s.engine.buffered_ranges(TrackKind::Video)
+                };
                 let v_end = buffered_end_at(&v_ranges, anchor).unwrap_or(anchor);
                 let a_end = buffered_end_at(&a_ranges, anchor).unwrap_or(anchor);
                 let v_ahead = (v_end - anchor).max(0.0);
