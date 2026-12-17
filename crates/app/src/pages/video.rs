@@ -310,6 +310,8 @@ pub struct VideoPage {
     caption_active: Option<usize>,
     caption_cues: Vec<yt_core::captions::Cue>,
     caption_ticket: Option<u64>,
+    /// Текст субтитров на экране сейчас: при смене — перерисовка (HUD скрыт — иначе кадр не обновится).
+    caption_shown: Option<String>,
     captions_for_video: String,
     chapters: Vec<yt_core::captions::Chapter>,
     quality_popup_rect: Rect,
@@ -505,6 +507,7 @@ impl VideoPage {
             caption_active: None,
             caption_cues: Vec::new(),
             caption_ticket: None,
+            caption_shown: None,
             captions_for_video: String::new(),
             chapters: Vec::new(),
             quality_popup_rect: Rect::default(),
@@ -1300,6 +1303,14 @@ impl VideoPage {
                     }
                     if self.auto_hide.is_visible() {
                         need_redraw = true;
+                    }
+                    if self.caption_active.is_some() {
+                        let t_ms = (position_secs.max(0.0) * 1000.0) as u64;
+                        let txt = yt_core::captions::active_text(&self.caption_cues, t_ms);
+                        if txt != self.caption_shown {
+                            self.caption_shown = txt;
+                            need_redraw = true;
+                        }
                     }
                 }
                 PlayerEvent::DurationChanged(d) => {
