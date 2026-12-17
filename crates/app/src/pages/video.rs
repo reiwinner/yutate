@@ -312,6 +312,8 @@ pub struct VideoPage {
     caption_ticket: Option<u64>,
     /// Текст субтитров на экране сейчас: при смене — перерисовка (HUD скрыт — иначе кадр не обновится).
     caption_shown: Option<String>,
+    /// Дорожку выбрал пользователь (а не сохранённый язык): только тогда сообщаем об ошибке загрузки.
+    caption_user_choice: bool,
     captions_for_video: String,
     chapters: Vec<yt_core::captions::Chapter>,
     quality_popup_rect: Rect,
@@ -508,6 +510,7 @@ impl VideoPage {
             caption_cues: Vec::new(),
             caption_ticket: None,
             caption_shown: None,
+            caption_user_choice: false,
             captions_for_video: String::new(),
             chapters: Vec::new(),
             quality_popup_rect: Rect::default(),
@@ -1552,6 +1555,7 @@ impl VideoPage {
         let idx = yt_core::captions::preferred_track(&refs, &pref)
             .and_then(|t| self.caption_menu.iter().position(|m| m == t));
         if let Some(idx) = idx {
+            self.caption_user_choice = false;
             self.start_caption(ctx, idx);
         }
     }
@@ -1585,6 +1589,7 @@ impl VideoPage {
                 .map(|t| t.lang.clone())
                 .unwrap_or_default();
             if self.caption_active != Some(idx) {
+                self.caption_user_choice = true;
                 self.start_caption(ctx, idx);
             }
             lang
@@ -4575,11 +4580,27 @@ impl Page for VideoPage {
                             }
                             Err(e) => {
                                 platform::logging::warn(&format!(
-                                    "video_page captions failed id={}: {}",
-                                    self.card.id, e.detail
+                                    "video_page captions failed id={} user_choice={}: {}",
+                                    self.card.id, self.caption_user_choice, e.detail
                                 ));
+                                let translated = self
+                                    .caption_active
+                                    .and_then(|i| self.caption_menu.get(i))
+                                    .is_some_and(|t| {
+                                        t.kind == yt_core::captions::CaptionKind::AutoTranslated
+                                    });
                                 self.caption_active = None;
-                                ctx.show_toast(ctx.strings().captions_failed.to_string());
+                                self.caption_shown = None;
+                                if self.caption_user_choice {
+                                    // Автоперевод YouTube ограничивает (HTTP 429) — честно говорим об этом.
+                                    let s = ctx.strings();
+                                    let msg = if translated && e.detail.contains("429") {
+                                        s.captions_translate_unavailable
+                                    } else {
+                                        s.captions_failed
+                                    };
+                                    ctx.show_toast(msg.to_string());
+                                }
                             }
                             _ => {}
                         }
