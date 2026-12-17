@@ -872,9 +872,12 @@ impl Player {
             })?
             .clone();
 
-        let (engine, events) =
-            MseMediaEnginePlayer::new_shared(self.dxgi_manager.clone(), Arc::clone(&self.wakeup))
-                .map_err(|e| PlayerError::new(PlayerErrorKind::Decode, e))?;
+        let (engine, events) = MseMediaEnginePlayer::new_shared(
+            self.dxgi_manager.clone(),
+            Arc::clone(&self.wakeup),
+            audio_only,
+        )
+        .map_err(|e| PlayerError::new(PlayerErrorKind::Decode, e))?;
 
         let v_mime = video_fmt.mime();
         let a_mime = audio_fmt.mime();
