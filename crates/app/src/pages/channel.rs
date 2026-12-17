@@ -16,8 +16,8 @@ use std::time::Instant;
 
 use metro_ui::scroll::InertialScroller;
 use metro_ui::{
-    AppMessage, ImageKey, InputEvent, Key, Page, PageContext, Point, PointerButton, Rect,
-    RenderContext, Size, TextAlign, TextStyle,
+    AppMessage, ImageKey, InputEvent, Key, Page, PageContext, PointerButton, Rect, RenderContext,
+    Size, TextAlign, TextStyle,
 };
 use yt_core::feed::{FeedState, FeedStatus};
 use yt_core::thumbs::{video_thumb, ThumbSize};
@@ -214,7 +214,7 @@ impl ChannelPage {
 
     fn about_rect(&self) -> Rect {
         let left = page_left_margin(self.size.width);
-        let top = self.content_top();
+        let top = self.content_top() + 8.0;
         let w = (self.size.width - left - 48.0).clamp(320.0, 820.0);
         Rect::new(left, top, w, (self.size.height - top - 12.0).max(120.0))
     }
