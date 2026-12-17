@@ -403,9 +403,13 @@ async fn run_async(
             unreachable!("Streams обрабатывается в request()")
         }
         DataRequest::Subscriptions => {
+            // Без входа (или с истёкшим входом, но с локальными подписками) — только локальные.
+            if !oauth_signed_in() && !local_subs().is_empty() {
+                return Ok(DataResult::Subscriptions(local_subs().cards()));
+            }
             let session = require_signed_in()?;
             let channels = fetch_all_subscriptions(&http, &session).await?;
-            Ok(DataResult::Subscriptions(channels))
+            Ok(DataResult::Subscriptions(merge_local_channels(channels)))
         }
         DataRequest::Comments(id) => {
             let c = InnerTubeClient::new(http, locale_for(lang));
@@ -418,8 +422,12 @@ async fn run_async(
             )))
         }
         DataRequest::LocalSubscriptionFeed => {
+            if let Some(cached) = cached_subscription_feed() {
+                return Ok(DataResult::SubscriptionFeed(cached));
+            }
             let channels = local_subs().cards();
             let feed = rss_feed_for_channels(&http, channels, lang).await?;
+            account_cache().feed = Some(feed.clone());
             Ok(DataResult::SubscriptionFeed(feed))
         }
         DataRequest::SubscriptionFeed => {
@@ -858,7 +866,7 @@ async fn fetch_subscription_feed(
         return Ok(cached);
     }
 
-    let channels = fetch_all_subscriptions(http, session).await?;
+    let channels = merge_local_channels(fetch_all_subscriptions(http, session).await?);
     let data = rss_feed_for_channels(http, channels, lang).await?;
     account_cache().feed = Some(data.clone());
     Ok(data)
@@ -1413,6 +1421,43 @@ pub fn local_subs() -> MutexGuard<'static, yt_core::local_subs::LocalSubs> {
         })
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Вход через Google (OAuth) есть и действует.
+pub fn oauth_signed_in() -> bool {
+    account::session().is_some_and(|s| s.is_signed_in())
+}
+
+/// Подписки аккаунта плюс локальные (без повторов): лента и «Все подписки» показывают обе.
+pub fn merge_local_channels(mut channels: Vec<ChannelCard>) -> Vec<ChannelCard> {
+    let mut seen: HashSet<String> = channels.iter().map(|c| c.channel.id.clone()).collect();
+    for c in local_subs().cards() {
+        if seen.insert(c.channel.id.clone()) {
+            channels.push(c);
+        }
+    }
+    channels
+}
+
+/// Локальная подписка на канал / отписка: сохранить в фоне и сбросить кэш ленты подписок.
+/// Возвращает новое состояние «подписан».
+pub fn toggle_local_subscription(ctx: &PageContext<'_>, channel: &yt_core::ChannelRef) -> bool {
+    let now = {
+        let mut subs = local_subs();
+        if subs.contains(&channel.id) {
+            subs.unsubscribe(&channel.id);
+        } else {
+            subs.subscribe(channel, yt_core::auth::now_unix());
+        }
+        subs.contains(&channel.id)
+    };
+    invalidate_subscription_feed_cache();
+    save_local_subs_async(ctx);
+    platform::logging::info(&format!(
+        "local subscription: channel={} subscribed={now}",
+        channel.id
+    ));
+    now
 }
 
 /// Сохранить локальные подписки в фоне (после «Подписаться» / «Отписаться» / импорта).

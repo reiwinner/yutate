@@ -2,7 +2,8 @@
 //! - список каналов из `DataRequest::Subscriptions` (кэш на сессию из `DataApi::subscriptions`);
 //! - клик по каналу → `ChannelPage` (1.B3);
 //! - кнопка «Обновить» (и в панели команд) сбрасывает кэш и перечитывает подписки;
-//! - при `NeedsRelogin` перенаправляет на `LoginPage`.
+//! - при `NeedsRelogin` перенаправляет на `LoginPage`;
+//! - без входа — локальные подписки (`services::local_subs`), со входом — подписки аккаунта плюс локальные.
 
 use metro_ui::widgets::{Button, ButtonStyle, ListEvent, ProgressRing, StatusView, VerticalList};
 use metro_ui::{
@@ -63,7 +64,7 @@ impl SubscriptionsPage {
         if force_refresh {
             services::invalidate_subscriptions_cache();
         } else if let Some(cached) = services::cached_subscriptions() {
-            self.apply_channels(ctx, cached);
+            self.apply_channels(ctx, services::merge_local_channels(cached));
             return;
         }
 
@@ -82,12 +83,21 @@ impl SubscriptionsPage {
         self.state = SubsState::Ready;
         if self.list.is_empty() {
             let s = ctx.strings();
-            self.status_view = StatusView::new(
-                "★",
-                s.subs_empty_channels_title,
-                s.subs_empty_channels_message,
-                Some(s.subs_refresh),
-            );
+            self.status_view = if services::oauth_signed_in() {
+                StatusView::new(
+                    "★",
+                    s.subs_empty_channels_title,
+                    s.subs_empty_channels_message,
+                    Some(s.subs_refresh),
+                )
+            } else {
+                StatusView::new(
+                    "★",
+                    s.subs_local_empty_title,
+                    s.subs_local_empty_message,
+                    None,
+                )
+            };
         }
         let sz = self.size;
         self.layout(ctx, sz);
@@ -125,6 +135,14 @@ impl Page for SubscriptionsPage {
         let signed_in = account::session()
             .map(|sess| sess.is_signed_in())
             .unwrap_or(false);
+        if !signed_in && !services::local_subs().is_empty() {
+            // Подписки без входа: список локальный, перечитываем при каждом показе
+            // (могли отписаться на странице канала).
+            if !matches!(self.state, SubsState::Loading { .. }) {
+                self.start_load(ctx, false);
+            }
+            return;
+        }
         if !signed_in {
             if !self.relogin_prompted && account::session().is_some() {
                 self.relogin_prompted = true;

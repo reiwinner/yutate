@@ -66,6 +66,8 @@ struct CliArgs {
     open_cookies_login: bool,
     open_subscriptions: bool,
     open_settings: bool,
+    /// `--subs-selftest`: подписки без входа (канал → «Подписаться» → главная → лента).
+    subs_selftest: bool,
     /// `--comments-selftest[=<id>]`: страница комментариев с автопроверкой (4.3).
     comments_selftest: Option<String>,
     log_file: Option<PathBuf>,
@@ -178,6 +180,7 @@ impl CliArgs {
                 "--open-cookies-login" => args.open_cookies_login = true,
                 "--open-subscriptions" => args.open_subscriptions = true,
                 "--open-settings" => args.open_settings = true,
+                "--subs-selftest" => args.subs_selftest = true,
                 "--comments-selftest" => args.comments_selftest = Some("dQw4w9WgXcQ".to_string()),
                 "--log-file" => {
                     if let Some(p) = it.next() {
@@ -697,6 +700,9 @@ fn main() {
         }
         if cli.open_settings {
             home = home.with_open_settings();
+        }
+        if cli.subs_selftest {
+            home = home.with_subs_selftest();
         }
         Box::new(home)
     };

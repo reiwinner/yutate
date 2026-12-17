@@ -27,8 +27,8 @@ use crate::app_update::format_release_notes_plain;
 use crate::pages::dearrow_ui;
 use crate::pages::search_bar::{extract_youtube_video_id, SearchBar, SearchBarAction};
 use crate::pages::{
-    page_left_margin, CookieLoginPage, LiveSelftest, LoginPage, SearchPage, SelftestMode,
-    SelftestStep, SettingsPage, SubscriptionsPage, VideoPage,
+    page_left_margin, ChannelPage, CookieLoginPage, LiveSelftest, LoginPage, SearchPage,
+    SelftestMode, SelftestStep, SettingsPage, SubscriptionsPage, VideoPage,
 };
 use crate::services::{
     self, AppUpdateApplyReply, AppUpdateReply, BrandingReady, DataRequest, DataResult,
@@ -41,6 +41,10 @@ const COOKIE_FEED_MAX_ITEMS: usize = 400;
 /// Предупреждать об истечении cookies за 7 суток до `login_expires`.
 pub const COOKIES_EXPIRY_WARN_SECS: u64 = 7 * 24 * 3600;
 const SELFTEST_TIMER_ID: u32 = 201;
+/// `--subs-selftest`: пауза на главной с лентой подписок перед выходом (для снимка экрана).
+const SUBS_SELFTEST_TIMER_ID: u32 = 205;
+/// Канал для `--subs-selftest` (тот же, что в `--probe-yt`).
+const SUBS_SELFTEST_CHANNEL: &str = "UCHnyfMqiRRG1u-2MsSQLbXA";
 
 const CMD_CLEAR_HISTORY: &str = "home:clear_history";
 const CMD_SIGN_IN: &str = "home:sign_in";
@@ -209,6 +213,10 @@ pub struct HomePage {
 
     search: SearchBar,
     oauth_signed_in: bool,
+    /// Подписки без входа (`services::local_subs`): вкладки «Подписки» (RSS) и «Недавно просмотренные».
+    local_subs_mode: bool,
+    /// `--subs-selftest`: 1 — открыть канал, 2 — ждать ленту подписок, 3 — готово.
+    subs_selftest: u8,
     cookies_signed_in: bool,
     cookie_expiry_warn_days: Option<u64>,
     expiry_banner_rect: Rect,
@@ -305,6 +313,8 @@ impl HomePage {
             str_cookies_expiring_today: s.cookies_expiring_today.to_string(),
             search: SearchBar::new(s.search_placeholder, s.search_button),
             oauth_signed_in: false,
+            local_subs_mode: false,
+            subs_selftest: 0,
             cookies_signed_in: false,
             cookie_expiry_warn_days: None,
             expiry_banner_rect: Rect::default(),
@@ -393,14 +403,94 @@ impl HomePage {
         self
     }
 
+    /// Автопроверка подписок без входа: канал → «Подписаться» → назад → вкладка «Подписки» с RSS-лентой.
+    pub fn with_subs_selftest(mut self) -> Self {
+        self.subs_selftest = 1;
+        self
+    }
+
+    fn subs_selftest_feed_done(&mut self, ctx: &mut PageContext<'_>) {
+        if self.subs_selftest != 2 {
+            return;
+        }
+        self.subs_selftest = 3;
+        platform::logging::info(&format!(
+            "selftest_stage=subs_feed local_mode={} tab_subs={} channels={:?} videos={}",
+            self.local_subs_mode,
+            self.active_tab == HomeTab::Subscriptions,
+            self.sub_channels_count,
+            self.sub_videos.len()
+        ));
+        ctx.schedule_timer(SUBS_SELFTEST_TIMER_ID, 4000);
+    }
+
+    fn subs_selftest_finish(&mut self, ctx: &mut PageContext<'_>) {
+        ctx.cancel_timer(SUBS_SELFTEST_TIMER_ID);
+        let pass = self.local_subs_mode
+            && self.active_tab == HomeTab::Subscriptions
+            && self.sub_channels_count.unwrap_or(0) >= 1
+            && !self.sub_videos.is_empty();
+        // Убрать за собой подписку, сделанную автопроверкой.
+        {
+            let mut subs = services::local_subs();
+            subs.unsubscribe(SUBS_SELFTEST_CHANNEL);
+            if let Err(e) = subs.save() {
+                platform::logging::warn(&format!("subs selftest cleanup: {e}"));
+            }
+        }
+        services::invalidate_subscription_feed_cache();
+        platform::logging::info(if pass {
+            "selftest_status=PASS"
+        } else {
+            "selftest_status=FAIL"
+        });
+        ctx.request_exit();
+    }
+
     /// Открыть страницу «Настройки» сразу при первом показе главной (флаг `--open-settings` для проверки).
     pub fn with_open_settings(mut self) -> Self {
         self.open_settings_once = true;
         self
     }
 
+    /// Вкладка «Подписки» строится из RSS каналов: подписки аккаунта Google (+ локальные) или только локальные.
+    fn rss_subs(&self) -> bool {
+        self.oauth_signed_in || self.local_subs_mode
+    }
+
+    /// Подписки без входа: вкладки появляются, когда есть хоть одна локальная подписка
+    /// и нет входа ни через Google, ни через браузер.
+    fn sync_local_subs_mode(&mut self, ctx: &mut PageContext<'_>) {
+        let want =
+            !self.cookies_signed_in && !self.oauth_signed_in && !services::local_subs().is_empty();
+        if want {
+            if !self.local_subs_mode {
+                self.local_subs_mode = true;
+                self.active_tab = HomeTab::Subscriptions;
+            }
+            let loading = matches!(self.sub_state, SubFeedState::Loading { .. });
+            if !loading
+                && (services::cached_subscription_feed().is_none()
+                    || matches!(
+                        self.sub_state,
+                        SubFeedState::Idle | SubFeedState::Error { .. }
+                    ))
+            {
+                self.start_subscriptions_load(ctx, false);
+            }
+        } else if self.local_subs_mode {
+            self.local_subs_mode = false;
+            if !self.oauth_signed_in {
+                self.clear_subscriptions_ui();
+            }
+            if !self.cookies_signed_in && !self.oauth_signed_in {
+                self.active_tab = HomeTab::LocalHistory;
+            }
+        }
+    }
+
     fn has_tabs(&self) -> bool {
-        self.cookies_signed_in || self.oauth_signed_in
+        self.cookies_signed_in || self.rss_subs()
     }
 
     fn visible_tabs(&self) -> Vec<HomeTab> {
@@ -412,7 +502,7 @@ impl HomePage {
                 HomeTab::WatchLater,
                 HomeTab::LocalHistory,
             ]
-        } else if self.oauth_signed_in {
+        } else if self.rss_subs() {
             vec![HomeTab::Subscriptions, HomeTab::LocalHistory]
         } else {
             Vec::new()
@@ -430,7 +520,7 @@ impl HomePage {
         if let Some(kind) = self.active_cookie_kind() {
             return &self.cookie_feeds[kind.idx()].videos;
         }
-        if self.oauth_signed_in && self.active_tab == HomeTab::Subscriptions {
+        if self.rss_subs() && self.active_tab == HomeTab::Subscriptions {
             &self.sub_videos
         } else {
             &self.recent_cards
@@ -500,7 +590,12 @@ impl HomePage {
 
         self.sub_videos.clear();
         self.sub_tiles.clear();
-        let ticket = services::request(ctx, DataRequest::SubscriptionFeed);
+        let req = if self.oauth_signed_in {
+            DataRequest::SubscriptionFeed
+        } else {
+            DataRequest::LocalSubscriptionFeed
+        };
+        let ticket = services::request(ctx, req);
         self.sub_state = SubFeedState::Loading { ticket };
         self.loading_ring.set_active(true);
         if self.active_tab == HomeTab::Subscriptions {
@@ -568,7 +663,7 @@ impl HomePage {
         if let Some(kind) = self.active_cookie_kind() {
             return self.cookie_feeds[kind.idx()].show_grid();
         }
-        if !self.oauth_signed_in || self.active_tab == HomeTab::LocalHistory {
+        if !self.rss_subs() || self.active_tab == HomeTab::LocalHistory {
             !self.recent_cards.is_empty()
         } else {
             matches!(self.sub_state, SubFeedState::Ready) && !self.sub_videos.is_empty()
@@ -650,7 +745,7 @@ impl HomePage {
 
         // 2. Локальная история.
         self.more_ring.set_active(false);
-        if !self.oauth_signed_in || self.active_tab == HomeTab::LocalHistory {
+        if !self.rss_subs() || self.active_tab == HomeTab::LocalHistory {
             self.loading_ring.set_active(false);
             if self.recent_tiles.is_empty() {
                 self.grid.set_items(Vec::new(), false);
@@ -732,7 +827,7 @@ impl HomePage {
             ) {
                 self.start_cookie_feed_load(ctx, kind);
             }
-        } else if self.oauth_signed_in
+        } else if self.rss_subs()
             && tab == HomeTab::Subscriptions
             && matches!(self.sub_state, SubFeedState::Idle)
         {
@@ -1174,6 +1269,15 @@ impl Page for HomePage {
             }
             return;
         }
+        if self.subs_selftest == 1 {
+            self.subs_selftest = 2;
+            let s = ctx.strings();
+            ctx.navigate(Box::new(
+                ChannelPage::new(s, SUBS_SELFTEST_CHANNEL.to_string(), String::new(), None)
+                    .with_subscribe_selftest(),
+            ));
+            return;
+        }
         if self.open_subscriptions_once {
             self.open_subscriptions_once = false;
             if now_oauth {
@@ -1190,6 +1294,7 @@ impl Page for HomePage {
 
         if self.selftest.is_some() && !is_cookies_selftest {
             self.oauth_signed_in = false;
+            self.local_subs_mode = false;
             self.cookies_signed_in = false;
             self.cookie_expiry_warn_days = None;
             self.active_tab = HomeTab::LocalHistory;
@@ -1254,9 +1359,19 @@ impl Page for HomePage {
                     self.active_tab = HomeTab::LocalHistory;
                 }
             }
+            self.sync_local_subs_mode(ctx);
         }
 
         self.sync_active_view(ctx);
+        if self.subs_selftest == 2
+            && (!self.local_subs_mode
+                || matches!(
+                    self.sub_state,
+                    SubFeedState::Ready | SubFeedState::Error { .. }
+                ))
+        {
+            self.subs_selftest_feed_done(ctx);
+        }
 
         if let Some(st) = &self.selftest {
             if st.step() != SelftestStep::Done {
@@ -1302,7 +1417,7 @@ impl Page for HomePage {
         self.tab_rects.clear();
         if self.has_tabs() {
             let tabs = self.visible_tabs();
-            let right_reserve = if self.oauth_signed_in {
+            let right_reserve = if self.rss_subs() {
                 let btn_w = (self.all_subs_btn.label.chars().count() as f32 * 9.0 + 44.0)
                     .clamp(160.0, 240.0);
                 self.all_subs_btn.set_rect(Rect::new(
@@ -1345,7 +1460,7 @@ impl Page for HomePage {
         }
 
         // Индикатор / кнопка повтора подгрузки справа в полосе вкладок.
-        let more_right = if self.oauth_signed_in && !self.all_subs_btn.rect.is_empty() {
+        let more_right = if self.rss_subs() && !self.all_subs_btn.rect.is_empty() {
             self.all_subs_btn.rect.x - 14.0
         } else {
             size.width - right_pad
@@ -1515,7 +1630,7 @@ impl Page for HomePage {
                 }
             }
 
-            if self.oauth_signed_in && !self.all_subs_btn.rect.is_empty() {
+            if self.rss_subs() && !self.all_subs_btn.rect.is_empty() {
                 self.all_subs_btn.render(ctx);
             }
 
@@ -1580,7 +1695,7 @@ impl Page for HomePage {
                     }
                     _ => {}
                 }
-            } else if self.oauth_signed_in && self.active_tab == HomeTab::Subscriptions {
+            } else if self.rss_subs() && self.active_tab == HomeTab::Subscriptions {
                 match &self.sub_state {
                     SubFeedState::Idle | SubFeedState::Loading { .. } => {
                         self.loading_ring.render(ctx);
@@ -1956,7 +2071,7 @@ impl Page for HomePage {
 
         // 5. Вкладки, кнопка «Все подписки ›» и кнопка повтора подгрузки.
         if self.has_tabs() {
-            if self.oauth_signed_in && !self.all_subs_btn.rect.is_empty() {
+            if self.rss_subs() && !self.all_subs_btn.rect.is_empty() {
                 let (btn_dirty, btn_clicked) = self.all_subs_btn.on_input(ev);
                 if btn_dirty {
                     ctx.request_redraw();
@@ -2033,7 +2148,7 @@ impl Page for HomePage {
                 }
                 return false;
             }
-            if self.oauth_signed_in
+            if self.rss_subs()
                 && self.active_tab == HomeTab::Subscriptions
                 && matches!(
                     self.sub_state,
@@ -2047,7 +2162,7 @@ impl Page for HomePage {
                 ctx.request_redraw();
             }
             if clicked {
-                if self.oauth_signed_in && self.active_tab == HomeTab::Subscriptions {
+                if self.rss_subs() && self.active_tab == HomeTab::Subscriptions {
                     match self.sub_state {
                         SubFeedState::Error { needs_relogin, .. } => {
                             if needs_relogin {
@@ -2133,6 +2248,9 @@ impl Page for HomePage {
             AppMessage::Timer(SELFTEST_TIMER_ID) => {
                 self.advance_selftest(ctx);
             }
+            AppMessage::Timer(SUBS_SELFTEST_TIMER_ID) => {
+                self.subs_selftest_finish(ctx);
+            }
             other => {
                 if let Some(ready) = other.downcast_ref::<BrandingReady>() {
                     for t in &mut self.recent_tiles {
@@ -2215,6 +2333,7 @@ impl Page for HomePage {
                         if self.oauth_signed_in && matches!(self.sub_state, SubFeedState::Idle) {
                             self.start_subscriptions_load(ctx, false);
                         }
+                        self.sync_local_subs_mode(ctx);
                         self.sync_active_view(ctx);
                         let sz = self.size;
                         self.layout(ctx, sz);
@@ -2238,6 +2357,7 @@ impl Page for HomePage {
                                 if !self.cookies_signed_in {
                                     self.active_tab = HomeTab::LocalHistory;
                                 }
+                                self.sync_local_subs_mode(ctx);
                                 self.sync_active_view(ctx);
                                 let sz = self.size;
                                 self.layout(ctx, sz);
@@ -2354,6 +2474,7 @@ impl Page for HomePage {
                         match reply {
                             Ok(DataResult::SubscriptionFeed(feed)) => {
                                 self.apply_subscription_feed(ctx, feed);
+                                self.subs_selftest_feed_done(ctx);
                             }
                             Err(e) => {
                                 platform::logging::warn(&format!(
@@ -2369,6 +2490,7 @@ impl Page for HomePage {
                                 let sz = self.size;
                                 self.layout(ctx, sz);
                                 ctx.request_redraw();
+                                self.subs_selftest_feed_done(ctx);
 
                                 if e.needs_relogin && !self.relogin_prompted {
                                     self.relogin_prompted = true;
@@ -2430,7 +2552,7 @@ impl Page for HomePage {
     fn command_bar_actions(&self, ctx: &PageContext<'_>) -> Vec<CommandAction> {
         let s = ctx.strings();
         let mut actions = Vec::new();
-        if self.cookies_signed_in || self.oauth_signed_in {
+        if self.cookies_signed_in || self.rss_subs() {
             actions.push(CommandAction::new(CMD_REFRESH_SUBS, "↻", s.subs_refresh));
         }
         if self.cookies_signed_in {
@@ -2527,7 +2649,7 @@ impl Page for HomePage {
                     self.layout(ctx, sz);
                     return true;
                 }
-                if self.oauth_signed_in {
+                if self.rss_subs() {
                     self.active_tab = HomeTab::Subscriptions;
                     self.start_subscriptions_load(ctx, true);
                     self.sync_active_view(ctx);

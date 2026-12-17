@@ -3,7 +3,9 @@
 //! - вкладки-pivot в стиле Windows 8.1 Modern UI: «Видео» и «Плейлисты»;
 //! - «Видео»: горизонтальная сетка плиток (`HorizontalTileGrid`) + `FeedState<Item>` + подгрузка;
 //! - «Плейлисты»: вертикальный список (`VerticalList<PlaylistCard>`) + `FeedState<Item>` + подгрузка;
-//! - клик по плейлисту → `PlaylistPage`, клик по видео → `VideoPage`.
+//! - клик по плейлисту → `PlaylistPage`, клик по видео → `VideoPage`;
+//! - кнопка «Подписаться / Вы подписаны» — подписки без входа (`services::local_subs`,
+//!   `<папка exe>\data\subscriptions.json`); новые видео — на главной во вкладке «Подписки».
 
 use metro_ui::widgets::{
     Button, ButtonStyle, HorizontalTileGrid, ListEvent, ProgressRing, StatusView, TileGridEvent,
@@ -22,6 +24,8 @@ use crate::pages::{page_left_margin, LiveSelftest, PlaylistPage, SelftestStep, V
 use crate::services::{self, BrandingReady, DataRequest, DataResult};
 
 const SELFTEST_TIMER_ID: u32 = 203;
+/// `--subs-selftest`: пауза на канале после «Подписаться» (снимок экрана), затем назад.
+const SUBS_SELFTEST_TIMER_ID: u32 = 204;
 const HEADER_BLOCK_H: f32 = 74.0;
 const TABS_ROW_H: f32 = 40.0;
 
@@ -50,6 +54,13 @@ pub struct ChannelPage {
     // Вкладка «Плейлисты»
     playlists_feed: FeedState<Item>,
     playlists_list: VerticalList<PlaylistCard>,
+
+    // Подписка без входа
+    subscribe_btn: Button,
+    subscribed: bool,
+    subs_selftest: bool,
+    str_subscribe: String,
+    str_subscribed: String,
 
     // Общие виджеты состояний
     loading_ring: ProgressRing,
@@ -96,6 +107,11 @@ impl ChannelPage {
             videos_grid: HorizontalTileGrid::new(),
             playlists_feed: FeedState::default(),
             playlists_list: VerticalList::new(100.0, 12.0),
+            subscribe_btn: Button::new(s.channel_subscribe, ButtonStyle::Accent),
+            subscribed: false,
+            subs_selftest: false,
+            str_subscribe: s.channel_subscribe.to_string(),
+            str_subscribed: s.channel_subscribed.to_string(),
             loading_ring: ProgressRing::new(false),
             more_ring: ProgressRing::new(false),
             retry_more_btn: Button::new(s.retry_button, ButtonStyle::Standard),
@@ -251,6 +267,62 @@ impl ChannelPage {
             .set_bounds(Rect::new(0.0, top, self.size.width, h));
     }
 
+    /// Автопроверка `--subs-selftest`: после загрузки шапки нажать «Подписаться» и вернуться на главную.
+    pub fn with_subscribe_selftest(mut self) -> Self {
+        self.subs_selftest = true;
+        self
+    }
+
+    fn subs_selftest_on_header(&mut self, ctx: &mut PageContext<'_>) {
+        if !self.subs_selftest {
+            return;
+        }
+        if !self.subscribed {
+            let mut channel = self.header.channel.clone();
+            if let Some(id) = self.subscribable_id() {
+                channel.id = id.to_string();
+            }
+            services::toggle_local_subscription(ctx, &channel);
+            self.sync_subscribe_button();
+        }
+        platform::logging::info(&format!(
+            "selftest_stage=subs_channel name={:?} subscribed={} avatar={}",
+            self.header.channel.name,
+            self.subscribed,
+            self.header.channel.avatar_url.is_some()
+        ));
+        ctx.schedule_timer(SUBS_SELFTEST_TIMER_ID, 3000);
+    }
+
+    /// Id канала вида `UC…` (шапка может уточнить id, если страницу открыли по `@handle`).
+    fn subscribable_id(&self) -> Option<&str> {
+        [self.header.channel.id.as_str(), self.channel_id.as_str()]
+            .into_iter()
+            .find(|id| yt_core::local_subs::is_channel_id(id))
+    }
+
+    fn sync_subscribe_button(&mut self) {
+        self.subscribed = self
+            .subscribable_id()
+            .is_some_and(|id| services::local_subs().contains(id));
+        if self.subscribed {
+            self.subscribe_btn
+                .set_label(format!("✓ {}", self.str_subscribed));
+            self.subscribe_btn.style = ButtonStyle::Standard;
+        } else {
+            self.subscribe_btn.set_label(self.str_subscribe.clone());
+            self.subscribe_btn.style = ButtonStyle::Accent;
+        }
+    }
+
+    /// Обновить имя и аватар в локальной подписке, когда шапка канала загрузилась.
+    fn refresh_local_sub(&self) {
+        if self.subscribed && yt_core::local_subs::is_channel_id(&self.header.channel.id) {
+            let mut subs = services::local_subs();
+            subs.refresh(&self.header.channel);
+        }
+    }
+
     fn header_subtitle(&self) -> String {
         [
             self.header.handle.as_str(),
@@ -379,6 +451,9 @@ impl Page for ChannelPage {
         self.loading_more_label = s.loading_more_label.to_string();
         self.str_dearrow_orig_prefix = s.dearrow_original_prefix.to_string();
         self.retry_more_btn.set_label(s.retry_button);
+        self.str_subscribe = s.channel_subscribe.to_string();
+        self.str_subscribed = s.channel_subscribed.to_string();
+        self.sync_subscribe_button();
 
         if *self.current_feed().status() == FeedStatus::Idle {
             let tab = self.active_tab;
@@ -406,6 +481,10 @@ impl Page for ChannelPage {
         self.size = size;
         let left = page_left_margin(size.width);
         let right_pad = 48.0;
+
+        let sub_w = 200.0;
+        self.subscribe_btn
+            .set_rect(Rect::new(size.width - right_pad - sub_w, 12.0, sub_w, 42.0));
 
         let tabs_y = HEADER_BLOCK_H + 4.0;
         self.tab_videos_rect = Rect::new(left, tabs_y, 132.0, TABS_ROW_H);
@@ -476,7 +555,16 @@ impl Page for ChannelPage {
         }
 
         let info_x = av_rect.right() + 18.0;
-        let info_w = (self.size.width - info_x - right_pad).max(200.0);
+        let show_sub = self.subscribable_id().is_some();
+        let info_right = if show_sub {
+            self.subscribe_btn.rect.x - 16.0
+        } else {
+            self.size.width - right_pad
+        };
+        let info_w = (info_right - info_x).max(200.0);
+        if show_sub {
+            self.subscribe_btn.render(ctx);
+        }
         ctx.draw_text(
             &self.header.channel.name,
             Rect::new(info_x, 4.0, info_w, 34.0),
@@ -640,6 +728,33 @@ impl Page for ChannelPage {
     }
 
     fn on_input(&mut self, ctx: &mut PageContext<'_>, ev: &InputEvent) -> bool {
+        // 0. «Подписаться / Вы подписаны» (без входа).
+        if self.subscribable_id().is_some() {
+            let (dirty, clicked) = self.subscribe_btn.on_input(ev);
+            if dirty {
+                ctx.request_redraw();
+            }
+            if clicked {
+                let mut channel = self.header.channel.clone();
+                if let Some(id) = self.subscribable_id() {
+                    channel.id = id.to_string();
+                }
+                let now = services::toggle_local_subscription(ctx, &channel);
+                self.sync_subscribe_button();
+                let s = ctx.strings();
+                ctx.show_toast(
+                    if now {
+                        s.channel_subscribed_toast
+                    } else {
+                        s.channel_unsubscribed_toast
+                    }
+                    .to_string(),
+                );
+                ctx.request_redraw();
+                return true;
+            }
+        }
+
         // 1. Вкладки «Видео» / «Плейлисты».
         match ev {
             InputEvent::PointerMove { pos, .. } => {
@@ -789,6 +904,13 @@ impl Page for ChannelPage {
                 }
                 ctx.request_redraw();
             }
+            AppMessage::Timer(SUBS_SELFTEST_TIMER_ID) => {
+                ctx.cancel_timer(SUBS_SELFTEST_TIMER_ID);
+                if self.subs_selftest {
+                    self.subs_selftest = false;
+                    ctx.go_back();
+                }
+            }
             AppMessage::Timer(SELFTEST_TIMER_ID) => {
                 self.advance_selftest(ctx);
             }
@@ -807,6 +929,9 @@ impl Page for ChannelPage {
                             Ok(DataResult::Channel(ch)) => {
                                 if !ch.header.channel.name.is_empty() {
                                     self.header = ch.header;
+                                    self.sync_subscribe_button();
+                                    self.refresh_local_sub();
+                                    self.subs_selftest_on_header(ctx);
                                 }
                                 if let Some(range) = self.videos_feed.apply(ticket, ch.items) {
                                     let s = ctx.strings();
